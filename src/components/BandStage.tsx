@@ -222,6 +222,116 @@ function easeOutCubic(u: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
+function estimateJostUpperWidth(text: string, fontSize: number): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const code = text.charCodeAt(i);
+    if (ch === ' ') units += 0.36;
+    else if (ch === 'I' || ch === '1' || ch === '.' || ch === ',' || ch === '!' || ch === "'")
+      units += 0.38;
+    else if (ch === 'W' || ch === 'M') units += 0.94;
+    else if (code > 0x2e7f) units += 1.06;
+    else units += 0.72;
+  }
+  const spacing = Math.max(0, text.length - 1) * 0.06;
+  return (units + spacing) * fontSize;
+}
+
+function buildFloorTitleLayout(
+  rawTitle: string | undefined,
+  maxWidth: number
+): { lines: string[]; fontSize: number; lineHeight: number } {
+  if (!rawTitle || maxWidth <= 20) return { lines: [], fontSize: 32, lineHeight: 34 };
+  const cleaned = rawTitle
+    .replace(/\.mid(i)?$/i, '')
+    .replace(/[-_–—·]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (!cleaned) return { lines: [], fontSize: 32, lineHeight: 34 };
+
+  const words = cleaned.split(' ').filter(Boolean);
+  const maxLines = 3;
+  const maxFont = Math.min(48, Math.max(24, maxWidth * 0.145));
+  const minFont = Math.min(20, Math.max(14, maxWidth * 0.068));
+
+  const tryWrap = (fontSize: number): { lines: string[]; fits: boolean } => {
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (estimateJostUpperWidth(candidate, fontSize) <= maxWidth) {
+        current = candidate;
+      } else if (!current) {
+        let chunk = '';
+        for (const ch of word) {
+          if (chunk && estimateJostUpperWidth(chunk + ch, fontSize) > maxWidth) {
+            lines.push(chunk);
+            chunk = ch;
+            if (lines.length >= maxLines) return { lines, fits: false };
+          } else {
+            chunk += ch;
+          }
+        }
+        current = chunk;
+      } else {
+        lines.push(current);
+        current = word;
+        if (lines.length >= maxLines) return { lines, fits: false };
+      }
+    }
+    if (current) lines.push(current);
+    return { lines, fits: lines.length <= maxLines };
+  };
+
+  let chosenSize = Math.round(minFont);
+  let chosenLines: string[] = [];
+  for (let fs = Math.round(maxFont); fs >= Math.round(minFont); fs -= 2) {
+    const res = tryWrap(fs);
+    if (res.fits) {
+      chosenSize = fs;
+      chosenLines = res.lines;
+      break;
+    }
+  }
+
+  if (chosenLines.length === 0) {
+    const lines: string[] = [];
+    let current = '';
+    for (let wi = 0; wi < words.length; wi++) {
+      const word = words[wi];
+      const candidate = current ? `${current} ${word}` : word;
+      if (estimateJostUpperWidth(candidate, chosenSize) <= maxWidth) {
+        current = candidate;
+      } else {
+        if (lines.length === maxLines - 1) {
+          let trimmed = current || word;
+          while (
+            trimmed.length > 1 &&
+            estimateJostUpperWidth(`${trimmed}…`, chosenSize) > maxWidth
+          ) {
+            trimmed = trimmed.slice(0, -1).trimEnd();
+          }
+          lines.push(`${trimmed}…`);
+          current = '';
+          break;
+        }
+        if (current) lines.push(current);
+        current = word;
+      }
+    }
+    if (current && lines.length < maxLines) lines.push(current);
+    chosenLines = lines.slice(0, maxLines);
+  }
+
+  return {
+    lines: chosenLines,
+    fontSize: chosenSize,
+    lineHeight: Number((chosenSize * 1.06).toFixed(1)),
+  };
+}
+
 // Fast attribute diffing cache — skips redundant SVG DOM mutations when values are unchanged
 const svgAttrCache = new WeakMap<Element, Record<string, string>>();
 function setAttr(el: Element | null | undefined, name: string, value: string): void {
@@ -1852,6 +1962,21 @@ export const BandStage = React.memo(
     const emblemX = compactMode ? 204 : 30;
     const emblemY = stageLayout.rowCount === 4 ? 26 : 70;
 
+    // Perspective-foreshortened floor song title (left 1/3 of stage, max 3 lines, 2/3 vertical scale)
+    const [tvx, , tvw, tvh] = targetViewBox;
+    const stageBaseAspect = tvw / Math.max(1, tvh);
+    const visibleStageW =
+      containerAspect > stageBaseAspect ? tvh * containerAspect : tvw;
+    const visibleStageLeft =
+      containerAspect > stageBaseAspect ? 540 - visibleStageW / 2 : tvx;
+    const floorTitleMaxW = visibleStageW / 3;
+    const floorTitleX = Number((visibleStageLeft + visibleStageW * 0.028).toFixed(1));
+    const floorTitleY = horizonY + 14;
+    const floorTitle = useMemo(
+      () => buildFloorTitleLayout(songTitle, floorTitleMaxW),
+      [songTitle, floorTitleMaxW]
+    );
+
     return (
       <div
         ref={wrapRef}
@@ -2110,6 +2235,37 @@ export const BandStage = React.memo(
           <rect x={emblemX} y={emblemY} width="14" height="14" rx="2" fill={theme.primary} />
           <circle cx={emblemX + 28} cy={emblemY + 7} r="7" fill={theme.secondary} />
           <polygon points={`${emblemX + 48},${emblemY} ${emblemX + 57},${emblemY + 14} ${emblemX + 39},${emblemY + 14}`} fill={theme.tertiary} />
+
+          {/* === PERSPECTIVE-SQUASHED (2/3 HEIGHT) STAGE FLOOR SONG TITLE (upper-left <= 1/3 width, max 3 lines) === */}
+          {floorTitle.lines.length > 0 && (
+            <g
+              className="stage-floor-title"
+              transform={`translate(${floorTitleX}, ${floorTitleY}) scale(1, 0.667)`}
+              pointerEvents="none"
+            >
+              <text
+                x="0"
+                y="0"
+                fill="#171717"
+                fillOpacity="0.13"
+                fontFamily="'Jost', -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
+                fontWeight="800"
+                fontSize={floorTitle.fontSize}
+                letterSpacing="0.06em"
+                dominantBaseline="hanging"
+              >
+                {floorTitle.lines.map((line, idx) => (
+                  <tspan
+                    key={idx}
+                    x="0"
+                    dy={idx === 0 ? 0 : floorTitle.lineHeight}
+                  >
+                    {line}
+                  </tspan>
+                ))}
+              </text>
+            </g>
+          )}
 
           {/* Stage Overhead Truss Lamps (snug above performers with reduced top gap) */}
           {lampXs.map((lx) => (

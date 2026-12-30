@@ -387,7 +387,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
               disabled={uploading}
             >
               <Upload size={14} />
-              <span>{uploading ? t.uploadingText : t.uploadMidiToFolder}</span>
+              <span>{uploading ? t.uploadingText : t.uploadShortBtn}</span>
             </button>
             <input
               ref={fileInputRef}
@@ -405,9 +405,6 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
           </div>
 
           <div className="library-toolbar-right">
-            <span className="lib-count-badge">
-              {t.folderCountBadge(visibleFolders.length, visibleSongs.length)}
-            </span>
             <button
               type="button"
               className="lib-icon-btn"
@@ -462,11 +459,6 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
 
         {/* === CONTENT BODY (LIST OR CAROUSEL) === */}
         <div className="library-body">
-          {/* Dedicated clickable Breadcrumb bar inside both List and Carousel views */}
-          <div className="lib-view-breadcrumb-row">
-            {renderBreadcrumb('view-inline-crumb')}
-          </div>
-
           {loading && carouselEntries.length === 0 ? (
             <div className="lib-empty-state">
               <RefreshCw size={24} className="spin-icon" />

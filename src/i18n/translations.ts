@@ -94,6 +94,8 @@ export interface TranslationDict {
   refreshCloudBtn: string;
   refreshingBtn: string;
   foldersCarouselBtn: string;
+  playHistoryTitle: string;
+  noHistoryHint: string;
   noMidiFound: string;
   localTag: string;
   parsingShort: string;
@@ -108,6 +110,7 @@ export interface TranslationDict {
   closeLibrary: string;
   goUp: string;
   newFolder: string;
+  uploadShortBtn: string;
   uploadMidiToFolder: string;
   uploadingText: string;
   folderCountBadge: (folders: number, songs: number) => string;
@@ -212,7 +215,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     welcomeFeature1: '1–16 Adaptive Performers',
     welcomeFeature2: 'Smart BPM Camera & Piano Roll',
     welcomeFeature3: 'Cloud MIDI Library',
-    welcomeStartBtn: 'Start Performance',
+    welcomeStartBtn: 'Start',
     welcomeLangLabel: 'Language',
     selectCloudSong: 'Select Cloud Track',
     openLibraryToUpload: 'Open Library to Upload',
@@ -260,7 +263,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     scanningBtn: 'Scanning',
     refreshCloudBtn: 'Refresh Cloud',
     refreshingBtn: 'Refreshing...',
-    foldersCarouselBtn: 'Folders / Carousel',
+    foldersCarouselBtn: 'Cloud Album',
+    playHistoryTitle: 'Recent History',
+    noHistoryHint: 'No play history yet',
     noMidiFound: 'No .mid files found',
     localTag: 'Local',
     parsingShort: 'Parsing MIDI...',
@@ -274,6 +279,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     closeLibrary: 'Close library',
     goUp: 'Back',
     newFolder: 'New Folder',
+    uploadShortBtn: 'Upload',
     uploadMidiToFolder: 'Upload .mid files to this folder',
     uploadingText: 'Uploading...',
     folderCountBadge: (f, s) =>
@@ -467,7 +473,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     welcomeFeature1: '1–16 位自适应乐手',
     welcomeFeature2: '智能聚焦镜头与卷帘',
     welcomeFeature3: '云端多级 MIDI 曲库',
-    welcomeStartBtn: '开始演奏',
+    welcomeStartBtn: '开始',
     welcomeLangLabel: '语言',
     selectCloudSong: '选择云端曲目',
     openLibraryToUpload: '打开曲库上传 MIDI',
@@ -515,7 +521,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     scanningBtn: '扫描中',
     refreshCloudBtn: '刷新云端',
     refreshingBtn: '刷新中...',
-    foldersCarouselBtn: '文件夹 / 轮播',
+    foldersCarouselBtn: 'Cloud Album',
+    playHistoryTitle: '播放历史',
+    noHistoryHint: '暂无播放历史',
     noMidiFound: '未找到 .mid 文件',
     localTag: '本地',
     parsingShort: '正在解析 MIDI...',
@@ -529,6 +537,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     closeLibrary: '关闭曲库',
     goUp: '返回上级',
     newFolder: '新建文件夹',
+    uploadShortBtn: '上传',
     uploadMidiToFolder: '上传 .mid 格式文件到此目录',
     uploadingText: '正在上传...',
     folderCountBadge: (f, s) =>

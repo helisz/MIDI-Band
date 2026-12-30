@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, FolderOpen, FolderSync, Music2, Upload } from 'lucide-react';
+import { Check, ChevronDown, FolderOpen, Music2, RefreshCw, Upload } from 'lucide-react';
 import { LibrarySongItem } from '../types/music';
 import { BAUHAUS_TRACK_COLORS } from '../config/defaults';
 import { Language, TRANSLATIONS } from '../i18n/translations';
@@ -94,7 +94,7 @@ export const SongPickerMenu: React.FC<SongPickerMenuProps> = ({
         >
           <div className="dropdown-header">
             <span className="dropdown-header-title">
-              {t.midiLibraryHeader(songs.length)}
+              {t.playHistoryTitle} · {songs.length}
             </span>
             <div className="dropdown-header-actions">
               <button
@@ -105,9 +105,10 @@ export const SongPickerMenu: React.FC<SongPickerMenuProps> = ({
                   onRescanFolder();
                 }}
                 disabled={isScanning}
+                title={t.refreshCloudBtn}
+                aria-label={t.refreshCloudBtn}
               >
-                <FolderSync size={12} className={isScanning ? 'spin-icon' : ''} />
-                <span>{isScanning ? t.scanningBtn : t.rescanBtn}</span>
+                <RefreshCw size={12} className={isScanning ? 'spin-icon' : ''} />
               </button>
               <button
                 type="button"
@@ -125,7 +126,7 @@ export const SongPickerMenu: React.FC<SongPickerMenuProps> = ({
 
           <div className="dropdown-list">
             {songs.length === 0 && (
-              <div className="dropdown-empty">{t.noMidiFound}</div>
+              <div className="dropdown-empty">{t.noHistoryHint}</div>
             )}
             {songs.map((item) => {
               const isSelected = item.id === selectedSongId;
@@ -221,12 +222,12 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
 
   return (
     <div className={`mobile-menu-panel phase-${phase}`} role="dialog" aria-label={t.songsBtn}>
-      {/* Header Strip: Songs Count + Import Action */}
+      {/* Header Strip: Play History Count + Import Action */}
       <div className="mobile-panel-head">
         <div className="mobile-panel-title-bar">
           <Music2 size={14} className="trigger-icon" />
           <span>
-            {t.songsBtn} ({songs.length})
+            {t.playHistoryTitle} ({songs.length})
           </span>
         </div>
 
@@ -243,10 +244,10 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
         </button>
       </div>
 
-      {/* Scrollable Song List with Pixel MID Square Icons */}
-      <div className="mobile-panel-list" role="listbox" aria-label={t.songsBtn}>
+      {/* Scrollable Play History List (newest -> oldest, max 20) */}
+      <div className="mobile-panel-list" role="listbox" aria-label={t.playHistoryTitle}>
         {songs.length === 0 && (
-          <div className="dropdown-empty">{t.noMidiFound}</div>
+          <div className="dropdown-empty">{t.noHistoryHint}</div>
         )}
         {songs.map((item) => {
           const isSelected = item.id === selectedSongId;
@@ -300,22 +301,17 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
         })}
       </div>
 
-      {/* Enlarged Bottom Action Buttons (Refresh + Folders / Carousel) */}
+      {/* Enlarged Bottom Action Buttons (Icon-only Refresh + Full-width Cloud Album) */}
       <div className="mobile-panel-footer enlarged">
         <button
           type="button"
-          className="mobile-footer-action-btn"
+          className="mobile-footer-action-btn icon-only"
           onClick={onRescanFolder}
           disabled={isScanning}
+          title={isCloudMode ? t.refreshCloudBtn : t.rescanBtn}
+          aria-label={isCloudMode ? t.refreshCloudBtn : t.rescanBtn}
         >
-          <FolderSync size={16} className={isScanning ? 'spin-icon' : ''} />
-          <span>
-            {isScanning
-              ? t.refreshingBtn
-              : isCloudMode
-                ? t.refreshCloudBtn
-                : t.rescanBtn}
-          </span>
+          <RefreshCw size={17} className={isScanning ? 'spin-icon' : ''} />
         </button>
         {onOpenLibraryModal ? (
           <button

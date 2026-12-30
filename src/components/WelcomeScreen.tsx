@@ -1,10 +1,11 @@
 import React from 'react';
-import { Globe, Play } from 'lucide-react';
+import { Play } from 'lucide-react';
 import { Language, TRANSLATIONS } from '../i18n/translations';
 import { ACCENT_THEMES } from '../config/defaults';
 import { ThemeAccentMode } from '../types/music';
 import { usePresence } from '../hooks/usePresence';
 import { BauhausHeadSvg } from './BauhausCharacterSvg';
+import { LanguageMenu } from './LanguageMenu';
 
 interface WelcomeScreenProps {
   open: boolean;
@@ -131,17 +132,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               <span>{t.welcomeStartBtn}</span>
             </button>
 
-            <button
-              type="button"
-              className="welcome-lang-btn"
-              onClick={() => onChangeLang(lang === 'en' ? 'zh' : 'en')}
-              aria-label={t.welcomeLangLabel}
-            >
-              <Globe size={13} />
-              <span className={lang === 'en' ? 'lang-active' : 'lang-muted'}>EN</span>
-              <span className="lang-slash">/</span>
-              <span className={lang === 'zh' ? 'lang-active' : 'lang-muted'}>中文</span>
-            </button>
+            <LanguageMenu
+              lang={lang}
+              onChangeLang={onChangeLang}
+              variant="welcome"
+              ariaLabel={t.welcomeLangLabel}
+            />
           </div>
         </div>
       </div>

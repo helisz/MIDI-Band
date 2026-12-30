@@ -1,11 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
   Square,
   Upload,
-  PanelRightOpen,
-  PanelRightClose,
   Music,
   SlidersHorizontal,
   ChevronDown,
@@ -74,6 +72,22 @@ const STORAGE_KEY_LOOKS = 'bauhaus-midi-band-looks-v2';
 const STORAGE_KEY_ACCENT = 'bauhaus-midi-band-accent-v1';
 const STORAGE_KEY_SOUNDBANK = 'bauhaus-midi-band-soundbank-v1';
 const STORAGE_KEY_LAST_SONG = 'bauhaus-midi-band-last-song-v1';
+const STORAGE_KEY_HISTORY = 'bauhaus-midi-band-history-v1';
+const MAX_PLAY_HISTORY = 20;
+
+function loadSavedHistoryIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_HISTORY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === 'string').slice(0, MAX_PLAY_HISTORY);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
 
 function formatTimecode(sec: number): string {
   const s = Math.max(0, sec);
@@ -164,6 +178,7 @@ export function App() {
   const [libraryFolders, setLibraryFolders] = useState<MidiFolderItem[]>([]);
   const [librarySongs, setLibrarySongs] = useState<LibrarySongItem[]>([]);
   const [selectedSongId, setSelectedSongId] = useState<string>('');
+  const [playHistoryIds, setPlayHistoryIds] = useState<string[]>(loadSavedHistoryIds);
   const [isScanningLibrary, setIsScanningLibrary] = useState<boolean>(false);
   const [libraryModalOpen, setLibraryModalOpen] = useState<boolean>(false);
   const [isUploadingToCloud, setIsUploadingToCloud] = useState<boolean>(false);
@@ -261,6 +276,29 @@ export function App() {
     }, 90);
   }, []);
 
+  // Persist play history (newest first, deduped, capped at 20)
+  const recordPlayHistory = useCallback((songId: string) => {
+    if (!songId) return;
+    setPlayHistoryIds((prev) => {
+      const next = [songId, ...prev.filter((id) => id !== songId)].slice(0, MAX_PLAY_HISTORY);
+      try {
+        localStorage.setItem(STORAGE_KEY_HISTORY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const historySongs = useMemo(() => {
+    const byId = new Map<string, LibrarySongItem>();
+    for (const s of librarySongs) byId.set(s.id, s);
+    return playHistoryIds
+      .map((id) => byId.get(id))
+      .filter((s): s is LibrarySongItem => Boolean(s))
+      .slice(0, MAX_PLAY_HISTORY);
+  }, [librarySongs, playHistoryIds]);
+
   // Persist customized look preferences & accent mode to localStorage
   useEffect(() => {
     try {
@@ -287,7 +325,7 @@ export function App() {
     }
   }, [soundbank]);
 
-  const applyParsedSong = useCallback((parsed: ParsedSong) => {
+  const applyParsedSong = useCallback((parsed: ParsedSong, autoPlay = false) => {
     setSong(parsed);
     setTracks(parsed.tracks);
     setIsPlaying(false);
@@ -304,6 +342,11 @@ export function App() {
     if (!showWelcomeRef.current) {
       setOpeningSeq((n) => n + 1);
     }
+    if (autoPlay && engineRef.current) {
+      void engineRef.current.play().then(() => {
+        setIsPlaying(true);
+      });
+    }
   }, []);
 
   const updateSongItemMeta = useCallback(
@@ -316,8 +359,11 @@ export function App() {
   );
 
   const selectLibrarySong = useCallback(
-    async (item: LibrarySongItem) => {
+    async (item: LibrarySongItem, autoPlay = false) => {
       setSelectedSongId(item.id);
+      if (autoPlay) {
+        recordPlayHistory(item.id);
+      }
       if (item.source === 'folder' || item.source === 'supabase') {
         try {
           localStorage.setItem(STORAGE_KEY_LAST_SONG, item.id);
@@ -337,7 +383,7 @@ export function App() {
           duration: cached.duration,
           timeSig: cached.initialTimeSig,
         });
-        applyParsedSong(cached);
+        applyParsedSong(cached, autoPlay);
         return;
       }
 
@@ -352,7 +398,7 @@ export function App() {
           duration: parsed.duration,
           timeSig: parsed.initialTimeSig,
         });
-        applyParsedSong(parsed);
+        applyParsedSong(parsed, autoPlay);
       } catch (err) {
         updateSongItemMeta(item.id, { status: 'error' });
         setErrorMsg(
@@ -364,7 +410,7 @@ export function App() {
         setLoadingText('');
       }
     },
-    [applyParsedSong, updateSongItemMeta]
+    [applyParsedSong, recordPlayHistory, updateSongItemMeta]
   );
 
   const scanAndHydrateLibrary = useCallback(
@@ -610,8 +656,11 @@ export function App() {
     } else {
       await engine.play();
       setIsPlaying(true);
+      if (selectedSongId) {
+        recordPlayHistory(selectedSongId);
+      }
     }
-  }, [song]);
+  }, [song, selectedSongId, recordPlayHistory]);
 
   const handleStop = useCallback(() => {
     engineRef.current?.stop();
@@ -730,6 +779,7 @@ export function App() {
           return [...filtered, newItem];
         });
         setSelectedSongId(itemId);
+        recordPlayHistory(itemId);
         applyParsedSong(parsed);
       } catch (err) {
         setErrorMsg(
@@ -899,8 +949,6 @@ export function App() {
     engineRef.current?.setMasterVolume(vol);
   }, []);
 
-  const catCount = characters.filter((c) => c.species === 'cat').length;
-  const dogCount = characters.length - catCount;
   const accentColor = ACCENT_THEMES[accentMode].primary;
 
   return (
@@ -955,7 +1003,16 @@ export function App() {
 
       {/* Top Bauhaus Toolbar */}
       <header ref={topToolbarRef} className="top-toolbar">
-        <div className="brand-block">
+        <button
+          type="button"
+          className="brand-block brand-home-btn"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setShowWelcome(true);
+          }}
+          title="BAUHAUS BAND"
+          aria-label="BAUHAUS BAND"
+        >
           <div className="bauhaus-logo" aria-hidden="true">
             <span className="b-sq" />
             <span className="b-ci" />
@@ -967,7 +1024,7 @@ export function App() {
               <span>BAND</span>
             </h1>
           </div>
-        </div>
+        </button>
 
         {/* Desktop inline song picker (Soundbank lives inside Studio -> Tracks, zero duplication) */}
         <div className="toolbar-controls">
@@ -990,10 +1047,10 @@ export function App() {
           ) : (
             <SongPickerMenu
               lang={lang}
-              songs={librarySongs}
+              songs={historySongs}
               selectedSongId={selectedSongId}
               isScanning={isScanningLibrary}
-              onSelectSong={(item) => void selectLibrarySong(item)}
+              onSelectSong={(item) => void selectLibrarySong(item, true)}
               onRescanFolder={() => void scanAndHydrateLibrary(false)}
               onImportClick={() => fileInputRef.current?.click()}
             />
@@ -1034,28 +1091,23 @@ export function App() {
           />
 
           <button
-            className={`transport-btn drawer-toggle ${drawerOpen ? 'active-toggle' : ''}`}
+            className={`transport-btn icon-only-btn drawer-toggle ${drawerOpen ? 'active-toggle' : ''}`}
             onClick={() => {
               setMobileMenuOpen(false);
               setDrawerOpen((v) => !v);
             }}
             title={drawerOpen ? t.collapseConfigTitle : t.expandConfigTitle}
+            aria-label={drawerOpen ? t.collapseBtn : t.configBtn}
           >
-            <span className="hide-sm-icon">
-              {drawerOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-            </span>
-            <span className="show-sm-icon">
-              <SlidersHorizontal size={15} />
-            </span>
-            <span>{drawerOpen ? t.collapseBtn : t.configBtn}</span>
+            <SlidersHorizontal size={16} />
           </button>
         </div>
 
-        {/* Mobile single-layer Songs Dropdown Panel (smooth enter/exit transition) */}
+        {/* Mobile single-layer Songs Dropdown Panel (play history, newest first, max 20) */}
         <MobileTopbarPanel
           open={mobileMenuOpen}
           lang={lang}
-          songs={librarySongs}
+          songs={historySongs}
           selectedSongId={selectedSongId}
           isScanning={isScanningLibrary}
           isCloudMode={isSupabaseConfigured}
@@ -1063,7 +1115,7 @@ export function App() {
             setMobileMenuOpen(false);
             setLibraryModalOpen(true);
           }}
-          onSelectSong={(item) => void selectLibrarySong(item)}
+          onSelectSong={(item) => void selectLibrarySong(item, true)}
           onRescanFolder={() => void scanAndHydrateLibrary(false)}
           onImportClick={() => fileInputRef.current?.click()}
           onClose={() => setMobileMenuOpen(false)}
@@ -1086,9 +1138,6 @@ export function App() {
               <div className="frame-label-bar">
                 <div className="frame-label-left">
                   <span className="frame-tag">{t.stageTag}</span>
-                  <span className="frame-meta">
-                    {t.stageMeta(characters.length, catCount, dogCount)}
-                  </span>
                 </div>
 
                 {/* Smart Focus Camera Toggle (Eye icon + Bauhaus switch, default ON) */}
@@ -1304,7 +1353,7 @@ export function App() {
         errorMsg={libraryError}
         onClose={() => setLibraryModalOpen(false)}
         onRefresh={() => void scanAndHydrateLibrary(false)}
-        onSelectSong={(item) => void selectLibrarySong(item)}
+        onSelectSong={(item) => void selectLibrarySong(item, true)}
         onCreateFolder={handleCreateCloudFolder}
         onUploadFiles={handleUploadFilesToLibrary}
         onDeleteFolder={handleDeleteCloudFolder}

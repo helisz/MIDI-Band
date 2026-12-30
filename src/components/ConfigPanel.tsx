@@ -31,6 +31,7 @@ import {
 import { midiToNoteName } from '../engine/midiParser';
 import { Language, TRANSLATIONS } from '../i18n/translations';
 import { BauhausHeadSvg } from './BauhausCharacterSvg';
+import { LanguageMenu } from './LanguageMenu';
 
 interface ConfigPanelProps {
   isOpen: boolean;
@@ -188,7 +189,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = React.memo(({
       className={`config-drawer ${isOpen ? 'open' : 'closed'}`}
       style={{ '--sheet-height': `${sheetHeightVh}dvh` } as React.CSSProperties}
     >
-      {/* Mobile compact bottom-sheet drag header (height resizable!) */}
+      {/* Drawer top bar (resizable drag handle on mobile; language dropdown left of X close on both desktop & mobile) */}
       <div
         className="mobile-drawer-head"
         onPointerDown={handleSheetDragStart}
@@ -198,14 +199,22 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = React.memo(({
         title={t.dragResizeConfigTitle}
       >
         <span className="mobile-drawer-title">{t.configTitle}</span>
-        <button
-          type="button"
-          className="mobile-drawer-close"
-          onClick={onClose}
-          aria-label={t.closeConfigAria}
-        >
-          <X size={14} />
-        </button>
+        <div className="drawer-head-right">
+          <LanguageMenu
+            lang={lang}
+            onChangeLang={onChangeLang}
+            variant="drawer"
+            ariaLabel={t.languageSettingLabel}
+          />
+          <button
+            type="button"
+            className="mobile-drawer-close"
+            onClick={onClose}
+            aria-label={t.closeConfigAria}
+          >
+            <X size={14} />
+          </button>
+        </div>
       </div>
 
       {/* Bauhaus Tab Strip */}
@@ -663,24 +672,6 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = React.memo(({
                   </button>
                 );
               })}
-            </div>
-          </div>
-
-          <div className="field-block">
-            <label className="field-label">{t.languageSettingLabel}</label>
-            <div className="segmented-pair">
-              <button
-                className={`seg-btn ${lang === 'en' ? 'active' : ''}`}
-                onClick={() => onChangeLang('en')}
-              >
-                English
-              </button>
-              <button
-                className={`seg-btn ${lang === 'zh' ? 'active' : ''}`}
-                onClick={() => onChangeLang('zh')}
-              >
-                简体中文
-              </button>
             </div>
           </div>
 

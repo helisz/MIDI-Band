@@ -78,6 +78,10 @@ export interface TranslationDict {
   zoomResetTitle: string;
   zoomSliderAria: string;
   rollCanvasTitle: string;
+  rollViewLanes: string;
+  rollViewPitch: string;
+  rollViewToggleTitle: string;
+  lanesEmptyHint: string;
   // Drag-Drop & Status
   dropTitle: string;
   dropSubtitle: string;
@@ -262,7 +266,11 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     zoomResetAria: 'Reset timeline zoom',
     zoomResetTitle: 'Click to reset 1.0×',
     zoomSliderAria: 'Piano roll horizontal zoom',
-    rollCanvasTitle: 'Drag left/right to scrub, up/down to scroll pitch & drum lanes',
+    rollCanvasTitle: 'Drag left/right to scrub, up/down to scroll lanes or pitch',
+    rollViewLanes: 'Lanes',
+    rollViewPitch: 'Roll',
+    rollViewToggleTitle: 'Switch between Performer Lanes view and Piano Roll pitch view',
+    lanesEmptyHint: 'Load a MIDI or MP3 track to view performer lanes',
     dropTitle: 'Drop MIDI File to Perform',
     dropSubtitle: 'Automatically maps tracks & drums to the Bauhaus cat & dog ensemble',
     invalidMidiErr: 'Please upload a .mid or .midi file',
@@ -534,7 +542,11 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     zoomResetAria: '重置时间轴缩放',
     zoomResetTitle: '点击重置 1.0×',
     zoomSliderAria: '卷帘水平缩放比例',
-    rollCanvasTitle: '左右拖动定位进度，内容过高时可上下滑动浏览音高与鼓轨',
+    rollCanvasTitle: '左右拖动定位进度，上下滑动浏览角色泳道或音高卷帘',
+    rollViewLanes: '角色轨',
+    rollViewPitch: '卷帘',
+    rollViewToggleTitle: '切换「角色泳道视图」与「音高钢琴卷帘」',
+    lanesEmptyHint: '请先加载一首曲目查看角色演奏轨',
     dropTitle: '松开即可导入 MIDI 乐谱',
     dropSubtitle: '自动解析多音轨、鼓组并驱动包豪斯猫狗乐队',
     invalidMidiErr: '请上传 .mid 或 .midi 格式的乐谱文件',

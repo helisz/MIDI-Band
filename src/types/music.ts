@@ -70,6 +70,8 @@ export type SoundbankStyle =
 
 export type AudioPlaybackMode = 'original' | 'midi';
 
+export type RollViewMode = 'lanes' | 'roll';
+
 export interface MidiNoteEvent {
   id: number;
   trackId: string;

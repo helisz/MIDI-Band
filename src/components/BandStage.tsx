@@ -697,6 +697,7 @@ export const BandStage = React.memo(
       const bgBarRefs = useRef<Array<SVGRectElement | null>>([]);
 
       const lastStageAnimTimeRef = useRef<number>(0);
+      const lastAmbientAnimTimeRef = useRef<number>(0);
       const lastPausedTimeRef = useRef<number>(-1);
       const wasPlayingRef = useRef<boolean>(false);
       const stageDirtyRef = useRef<boolean>(true);
@@ -1459,8 +1460,9 @@ export const BandStage = React.memo(
           lastPausedTimeRef.current = t;
         } else {
           wasPlayingRef.current = true;
-          // Adaptive SVG frame pacing for large ensembles (>=10 performers): ~33fps SVG updates while camera stays 60fps
-          const minIntervalMs = charsRef.current.length >= 10 ? 30 : 14;
+          // Adaptive SVG frame pacing for large ensembles (10-12 -> ~33fps, 13-16 -> ~26fps) while camera stays 60fps
+          const charCount = charsRef.current.length;
+          const minIntervalMs = charCount >= 13 ? 38 : charCount >= 10 ? 30 : 14;
           if (nowMs - lastStageAnimTimeRef.current < minIntervalMs && !stageDirtyRef.current) {
             return;
           }
@@ -1475,100 +1477,110 @@ export const BandStage = React.memo(
           : 0;
         const downbeatAccent = isPlaying && snapshot.beat === 1 ? beatBounce * 0.45 : 0;
 
-        // 1. Overhead stage spotlight beams pulse warmly on beat
-        for (let i = 0; i < spotlightRefs.current.length; i++) {
-          const beam = spotlightRefs.current[i];
-          if (!beam) continue;
-          const baseOp = i === 1 ? 0.24 : 0.16;
-          const op = isPlaying ? baseOp + beatBounce * 0.11 : baseOp;
-          setAttr(beam, 'opacity', op.toFixed(3));
-        }
+        // Throttle ambient spotlights / backdrop / crowd updates slightly on 10+ performer stages
+        const ambientIntervalMs = charsRef.current.length >= 10 ? 44 : 16;
+        const updateAmbient =
+          !isPlaying || nowMs - lastAmbientAnimTimeRef.current >= ambientIntervalMs;
+        if (updateAmbient) {
+          lastAmbientAnimTimeRef.current = nowMs;
 
-        // 1b. BPM-synced Bauhaus Kinetic Backdrop (themed color blocks, rings & lines)
-        const hY = horizonYRef.current;
-        if (bgRingRef.current) {
-          const ringRot = isPlaying ? (beats * 12) % 360 : 0;
-          const ringScale = isPlaying ? 1 + beatBounce * 0.048 + downbeatAccent * 0.04 : 1;
-          setAttr(
-            bgRingRef.current,
-            'transform',
-            `translate(540, 232) rotate(${ringRot.toFixed(2)}) scale(${ringScale.toFixed(3)})`
-          );
-        }
-        if (bgLeftBlockRef.current) {
-          const sway = isPlaying ? Math.sin(beats * Math.PI) * 14 : 0;
-          const lift = isPlaying ? -beatBounce * 9 : 0;
-          const tilt = isPlaying ? Math.cos(beats * Math.PI * 0.5) * 6 : 0;
-          const sc = isPlaying ? 1 + beatBounce * 0.075 : 1;
-          setAttr(
-            bgLeftBlockRef.current,
-            'transform',
-            `translate(${(248 + sway).toFixed(1)}, ${(116 + lift).toFixed(1)}) rotate(${tilt.toFixed(1)}) scale(${sc.toFixed(3)})`
-          );
-        }
-        if (bgRightGeoRef.current) {
-          const sway = isPlaying ? -Math.sin(beats * Math.PI) * 14 : 0;
-          const lift = isPlaying ? -Math.pow(Math.max(0, Math.sin(snapshot.beatPhase * Math.PI * 2)), 2) * 8 - beatBounce * 5 : 0;
-          const tilt = isPlaying ? -Math.cos(beats * Math.PI * 0.5) * 7 : 0;
-          const sc = isPlaying ? 1 + beatBounce * 0.07 : 1;
-          setAttr(
-            bgRightGeoRef.current,
-            'transform',
-            `translate(${(832 + sway).toFixed(1)}, ${(118 + lift).toFixed(1)}) rotate(${tilt.toFixed(1)}) scale(${sc.toFixed(3)})`
-          );
-        }
-        if (bgDiagLinesRef.current) {
-          const glide = isPlaying ? Math.sin(beats * Math.PI * 0.5) * 34 : 0;
-          const op = isPlaying ? 0.34 + beatBounce * 0.24 : 0.32;
-          setAttr(bgDiagLinesRef.current, 'transform', `translate(${glide.toFixed(1)}, 0)`);
-          setAttr(bgDiagLinesRef.current, 'opacity', op.toFixed(3));
-        }
-        if (bgOuterLeftRef.current) {
-          const sc = isPlaying ? 1 + beatBounce * 0.08 : 1;
-          const yOff = isPlaying ? Math.sin(beats * Math.PI * 0.5) * 10 : 0;
-          setAttr(
-            bgOuterLeftRef.current,
-            'transform',
-            `translate(74, ${(204 + yOff).toFixed(1)}) scale(${sc.toFixed(3)})`
-          );
-        }
-        if (bgOuterRightRef.current) {
-          const sc = isPlaying ? 1 + beatBounce * 0.08 : 1;
-          const yOff = isPlaying ? -Math.sin(beats * Math.PI * 0.5) * 10 : 0;
-          setAttr(
-            bgOuterRightRef.current,
-            'transform',
-            `translate(1006, ${(198 + yOff).toFixed(1)}) scale(${sc.toFixed(3)})`
-          );
-        }
-        for (let i = 0; i < BG_BAR_XS.length; i++) {
-          const bar = bgBarRefs.current[i];
-          if (!bar) continue;
-          const phase = ((beats + i * 0.22) % 1 + 1) % 1;
-          const wave = isPlaying
-            ? 0.42 + Math.pow(Math.sin(phase * Math.PI), 1.4) * 0.72 + (i === 2 ? downbeatAccent * 0.4 : 0)
-            : 0.48 + (i % 2 === 0 ? 0.14 : 0);
-          setAttr(
-            bar,
-            'transform',
-            `translate(${BG_BAR_XS[i]}, ${hY}) scale(1, ${wave.toFixed(3)})`
-          );
-        }
-
-        // 2. Audience wave clusters (6 group transforms instead of 46 individual transforms!)
-        const crowdEnergy = Math.max(0.7, Math.min(1.25, snapshot.effectiveBpm / 115));
-        for (let i = 0; i < AUDIENCE_CLUSTERS.length; i++) {
-          const g = audienceClusterRefs.current[i];
-          if (!g) continue;
-          if (!isPlaying) {
-            setAttr(g, 'transform', 'translate(0, 0)');
-            continue;
+          // 1. Overhead stage spotlight beams pulse warmly on beat
+          for (let i = 0; i < spotlightRefs.current.length; i++) {
+            const beam = spotlightRefs.current[i];
+            if (!beam) continue;
+            const baseOp = i === 1 ? 0.24 : 0.16;
+            const op = isPlaying ? baseOp + beatBounce * 0.11 : baseOp;
+            setAttr(beam, 'opacity', op.toFixed(2));
           }
-          const cl = AUDIENCE_CLUSTERS[i];
-          const beatCycle = ((beats + cl.phase * 0.45) % 1 + 1) % 1;
-          const bob = Math.pow(Math.sin(beatCycle * Math.PI), 1.35) * -cl.bounceAmp * crowdEnergy;
-          const swayX = Math.sin((beats + cl.phase * 1.6) * Math.PI) * cl.swayAmp * (0.85 + 0.15 * crowdEnergy);
-          setAttr(g, 'transform', `translate(${swayX.toFixed(2)}, ${bob.toFixed(2)})`);
+
+          // 1b. BPM-synced Bauhaus Kinetic Backdrop (themed color blocks, rings & lines)
+          const hY = horizonYRef.current;
+          if (bgRingRef.current) {
+            const ringRot = isPlaying ? (beats * 12) % 360 : 0;
+            const ringScale = isPlaying ? 1 + beatBounce * 0.048 + downbeatAccent * 0.04 : 1;
+            setAttr(
+              bgRingRef.current,
+              'transform',
+              `translate(540, 232) rotate(${ringRot.toFixed(1)}) scale(${ringScale.toFixed(2)})`
+            );
+          }
+          if (bgLeftBlockRef.current) {
+            const sway = isPlaying ? Math.sin(beats * Math.PI) * 14 : 0;
+            const lift = isPlaying ? -beatBounce * 9 : 0;
+            const tilt = isPlaying ? Math.cos(beats * Math.PI * 0.5) * 6 : 0;
+            const sc = isPlaying ? 1 + beatBounce * 0.075 : 1;
+            setAttr(
+              bgLeftBlockRef.current,
+              'transform',
+              `translate(${(248 + sway).toFixed(0)}, ${(116 + lift).toFixed(0)}) rotate(${tilt.toFixed(1)}) scale(${sc.toFixed(2)})`
+            );
+          }
+          if (bgRightGeoRef.current) {
+            const sway = isPlaying ? -Math.sin(beats * Math.PI) * 14 : 0;
+            const lift = isPlaying ? -Math.pow(Math.max(0, Math.sin(snapshot.beatPhase * Math.PI * 2)), 2) * 8 - beatBounce * 5 : 0;
+            const tilt = isPlaying ? -Math.cos(beats * Math.PI * 0.5) * 7 : 0;
+            const sc = isPlaying ? 1 + beatBounce * 0.07 : 1;
+            setAttr(
+              bgRightGeoRef.current,
+              'transform',
+              `translate(${(832 + sway).toFixed(0)}, ${(118 + lift).toFixed(0)}) rotate(${tilt.toFixed(1)}) scale(${sc.toFixed(2)})`
+            );
+          }
+          if (bgDiagLinesRef.current) {
+            const glide = isPlaying ? Math.sin(beats * Math.PI * 0.5) * 34 : 0;
+            const op = isPlaying ? 0.34 + beatBounce * 0.24 : 0.32;
+            setAttr(bgDiagLinesRef.current, 'transform', `translate(${glide.toFixed(0)}, 0)`);
+            setAttr(bgDiagLinesRef.current, 'opacity', op.toFixed(2));
+          }
+          if (focusCurrentRef.current.zoom <= 1.35) {
+            if (bgOuterLeftRef.current) {
+              const sc = isPlaying ? 1 + beatBounce * 0.08 : 1;
+              const yOff = isPlaying ? Math.sin(beats * Math.PI * 0.5) * 10 : 0;
+              setAttr(
+                bgOuterLeftRef.current,
+                'transform',
+                `translate(74, ${(204 + yOff).toFixed(0)}) scale(${sc.toFixed(2)})`
+              );
+            }
+            if (bgOuterRightRef.current) {
+              const sc = isPlaying ? 1 + beatBounce * 0.08 : 1;
+              const yOff = isPlaying ? -Math.sin(beats * Math.PI * 0.5) * 10 : 0;
+              setAttr(
+                bgOuterRightRef.current,
+                'transform',
+                `translate(1006, ${(198 + yOff).toFixed(0)}) scale(${sc.toFixed(2)})`
+              );
+            }
+          }
+          for (let i = 0; i < BG_BAR_XS.length; i++) {
+            const bar = bgBarRefs.current[i];
+            if (!bar) continue;
+            const phase = ((beats + i * 0.22) % 1 + 1) % 1;
+            const wave = isPlaying
+              ? 0.42 + Math.pow(Math.sin(phase * Math.PI), 1.4) * 0.72 + (i === 2 ? downbeatAccent * 0.4 : 0)
+              : 0.48 + (i % 2 === 0 ? 0.14 : 0);
+            setAttr(
+              bar,
+              'transform',
+              `translate(${BG_BAR_XS[i]}, ${hY}) scale(1, ${wave.toFixed(2)})`
+            );
+          }
+
+          // 2. Audience wave clusters (6 group transforms instead of 46 individual transforms!)
+          const crowdEnergy = Math.max(0.7, Math.min(1.25, snapshot.effectiveBpm / 115));
+          for (let i = 0; i < AUDIENCE_CLUSTERS.length; i++) {
+            const g = audienceClusterRefs.current[i];
+            if (!g) continue;
+            if (!isPlaying) {
+              setAttr(g, 'transform', 'translate(0, 0)');
+              continue;
+            }
+            const cl = AUDIENCE_CLUSTERS[i];
+            const beatCycle = ((beats + cl.phase * 0.45) % 1 + 1) % 1;
+            const bob = Math.pow(Math.sin(beatCycle * Math.PI), 1.35) * -cl.bounceAmp * crowdEnergy;
+            const swayX = Math.sin((beats + cl.phase * 1.6) * Math.PI) * cl.swayAmp * (0.85 + 0.15 * crowdEnergy);
+            setAttr(g, 'transform', `translate(${swayX.toFixed(1)}, ${bob.toFixed(1)})`);
+          }
         }
 
         // 3. Drive all dynamic performers strictly in musical beat subdivisions (matches live BPM & playbackRate!)
@@ -2121,6 +2133,7 @@ export const BandStage = React.memo(
           ref={svgRef}
           viewBox={initialViewBoxRef.current.join(' ')}
           preserveAspectRatio="xMidYMax meet"
+          shapeRendering={characters.length >= 10 ? 'optimizeSpeed' : 'geometricPrecision'}
           className="band-stage-svg"
           role="img"
           aria-label="Bauhaus MIDI Cat and Dog Band Stage"

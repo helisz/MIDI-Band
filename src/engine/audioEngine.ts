@@ -41,7 +41,16 @@ export class MidiAudioEngine {
   private tracks: TrackConfig[] = [];
   private trackMap: Map<string, TrackConfig> = new Map();
   private trackIndexMap: Map<string, number> = new Map();
+  private anySolo = false;
+  private maxNoteLookbackSec = 6.0;
   private rigs: Map<string, TrackSynthRig> = new Map();
+
+  // Reusable per-frame scratch buffers to eliminate 60fps GC pauses on long/dense songs
+  private scratchActiveNotes: MidiNoteEvent[] = [];
+  private scratchActiveMelodicMidis: Set<number> = new Set();
+  private scratchActiveDrumLanes: Set<DrumLane> = new Set();
+  private scratchActiveByTrack: Map<string, MidiNoteEvent[]> = new Map();
+  private scratchCharStates: Record<string, CharacterLiveState> = {};
   private ensembleBusGain: Tone.Gain | null = null;
   private masterHighpass: Tone.Filter | null = null;
   private masterCompressor: Tone.Compressor | null = null;
@@ -354,6 +363,17 @@ export class MidiAudioEngine {
     this.charTriggerMemory.clear();
     this.recentNoteTriggers.clear();
     this.cachedPausedSnapshot = null;
+    // Precompute tightest safe sustain lookback window (avoids scanning 6s backwards on dense staccato pieces)
+    let maxDur = 1.2;
+    for (let i = 0; i < song.notes.length; i++) {
+      const d = song.notes[i].duration;
+      if (d > maxDur) maxDur = d;
+      if (maxDur >= 6.0) {
+        maxDur = 6.0;
+        break;
+      }
+    }
+    this.maxNoteLookbackSec = Math.min(6.0, maxDur + 0.25);
     this.setTracks(tracks);
 
     if (backingAudioUrl) {
@@ -375,9 +395,11 @@ export class MidiAudioEngine {
     this.cachedPausedSnapshot = null;
     this.trackMap.clear();
     this.trackIndexMap.clear();
+    this.anySolo = false;
     tracks.forEach((t, idx) => {
       this.trackMap.set(t.id, t);
       this.trackIndexMap.set(t.id, idx);
+      if (t.solo) this.anySolo = true;
     });
     if (this.isInitialized) {
       this.syncRigs();
@@ -609,8 +631,7 @@ export class MidiAudioEngine {
   }
 
   private isTrackAudible(track: TrackConfig): boolean {
-    const anySolo = this.tracks.some((t) => t.solo);
-    if (anySolo) return track.solo && !track.muted;
+    if (this.anySolo) return track.solo && !track.muted;
     return !track.muted;
   }
 
@@ -1171,14 +1192,20 @@ export class MidiAudioEngine {
     const drumVisualWindow = Math.max(0.08, Math.min(0.22, songSecPerBeat * 0.28));
     const notes = this.song.notes;
 
-    // Binary search for notes starting <= currentTime, then scan backwards up to max 6s sustain window
-    const activeNotes: MidiNoteEvent[] = [];
-    const activeMelodicMidis = new Set<number>();
-    const activeDrumLanes = new Set<DrumLane>();
-    const activeByTrack = new Map<string, MidiNoteEvent[]>();
+    // Reuse pre-allocated scratch buffers (zero per-frame Set/Map/Array GC churn!)
+    const activeNotes = this.scratchActiveNotes;
+    activeNotes.length = 0;
+    const activeMelodicMidis = this.scratchActiveMelodicMidis;
+    activeMelodicMidis.clear();
+    const activeDrumLanes = this.scratchActiveDrumLanes;
+    activeDrumLanes.clear();
+    const activeByTrack = this.scratchActiveByTrack;
+    for (const arr of activeByTrack.values()) {
+      arr.length = 0;
+    }
 
     const upperIdx = this.findFirstNoteIndexAtOrAfter(currentTime + 0.001);
-    const lookbackCutoff = currentTime - 6.0;
+    const lookbackCutoff = currentTime - this.maxNoteLookbackSec;
 
     for (let i = upperIdx - 1; i >= 0; i--) {
       const n = notes[i];
@@ -1204,9 +1231,10 @@ export class MidiAudioEngine {
       }
     }
 
-    const characterStates: Record<string, CharacterLiveState> = {};
+    const characterStates = this.scratchCharStates;
 
-    for (const char of characters) {
+    for (let cIdx = 0; cIdx < characters.length; cIdx++) {
+      const char = characters[cIdx];
       let mem = this.charTriggerMemory.get(char.id);
       if (!mem) {
         mem = {
@@ -1219,28 +1247,30 @@ export class MidiAudioEngine {
         this.charTriggerMemory.set(char.id, mem);
       }
 
-      const trackNotes = char.trackId ? activeByTrack.get(char.trackId) || [] : [];
-      const matchingNotes = trackNotes.filter((n) => {
-        if (n.isDrum) return true;
-        if (char.pitchMin !== null && n.midi < char.pitchMin) return false;
-        if (char.pitchMax !== null && n.midi > char.pitchMax) return false;
-        return true;
-      });
+      const trackNotes = char.trackId ? activeByTrack.get(char.trackId) : undefined;
+      let latest: MidiNoteEvent | null = null;
 
-      const active = matchingNotes.length > 0;
-      let intensity = 0;
-
-      if (active) {
-        // Pick most recently started note for pitch & label
-        let latest = matchingNotes[0];
-        for (const n of matchingNotes) {
-          if (n.time > latest.time) latest = n;
-          if (n.isDrum && n.drumLane) {
-            if (n.time > mem.drumTriggers[n.drumLane]) {
-              mem.drumTriggers[n.drumLane] = n.time;
-            }
+      if (trackNotes && trackNotes.length > 0) {
+        const pMin = char.pitchMin;
+        const pMax = char.pitchMax;
+        for (let k = 0; k < trackNotes.length; k++) {
+          const n = trackNotes[k];
+          if (!n.isDrum) {
+            if (pMin !== null && n.midi < pMin) continue;
+            if (pMax !== null && n.midi > pMax) continue;
+          } else if (n.drumLane && n.time > mem.drumTriggers[n.drumLane]) {
+            mem.drumTriggers[n.drumLane] = n.time;
+          }
+          if (!latest || n.time > latest.time) {
+            latest = n;
           }
         }
+      }
+
+      const active = latest !== null;
+      let intensity = 0;
+
+      if (latest) {
         if (latest.time > mem.lastTriggerTime + 0.005) {
           mem.lastTriggerTime = latest.time;
           mem.latestMidi = latest.midi;
@@ -1266,16 +1296,29 @@ export class MidiAudioEngine {
           ? Math.max(0, Math.min(1, (mem.latestMidi - minM) / span))
           : 0.5;
 
-      characterStates[char.id] = {
-        active,
-        intensity,
-        latestMidi: mem.latestMidi,
-        latestNoteName: mem.latestNoteName,
-        normalizedPitch,
-        lastTriggerTime: mem.lastTriggerTime,
-        triggerCount: mem.triggerCount,
-        drumTriggers: { ...mem.drumTriggers },
-      };
+      let stateObj = characterStates[char.id];
+      if (!stateObj) {
+        stateObj = {
+          active,
+          intensity,
+          latestMidi: mem.latestMidi,
+          latestNoteName: mem.latestNoteName,
+          normalizedPitch,
+          lastTriggerTime: mem.lastTriggerTime,
+          triggerCount: mem.triggerCount,
+          drumTriggers: mem.drumTriggers,
+        };
+        characterStates[char.id] = stateObj;
+      } else {
+        stateObj.active = active;
+        stateObj.intensity = intensity;
+        stateObj.latestMidi = mem.latestMidi;
+        stateObj.latestNoteName = mem.latestNoteName;
+        stateObj.normalizedPitch = normalizedPitch;
+        stateObj.lastTriggerTime = mem.lastTriggerTime;
+        stateObj.triggerCount = mem.triggerCount;
+        stateObj.drumTriggers = mem.drumTriggers;
+      }
     }
 
     const snapshot: PlaybackSnapshot = {

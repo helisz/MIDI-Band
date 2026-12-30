@@ -3854,6 +3854,79 @@ h4,
   color: var(--ink-muted);
 }
 
+/* === ROLL TRANSPORT RIGHT: [Lanes | Roll] VIEW SWITCHER === */
+.roll-transport-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.roll-view-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1.5px solid var(--ink);
+  background: var(--paper-light);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.roll-view-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.roll-view-btn + .roll-view-btn {
+  border-left: 1.5px solid var(--ink);
+}
+
+.roll-view-btn:hover:not(.active) {
+  background: var(--paper-alt);
+  color: var(--ink);
+}
+
+.roll-view-btn.active {
+  background: var(--ink);
+  color: var(--paper-light);
+}
+
+@media (max-width: 560px) {
+  .roll-transport-bar {
+    gap: 4px;
+    padding: 4px 6px;
+  }
+  .roll-transport-left {
+    gap: 4px;
+  }
+  .roll-time-total {
+    display: none;
+  }
+  .roll-audio-mode-btn {
+    margin-left: 2px;
+    padding: 0 5px;
+    font-size: 9.5px;
+  }
+  .roll-transport-right {
+    gap: 5px;
+  }
+  .roll-view-btn {
+    padding: 0 5px;
+    font-size: 9.5px;
+  }
+  .roll-header-slider {
+    width: 56px;
+  }
+}
+
 @media (max-width: 980px) {
   .songs-guide-bubble {
     left: auto;

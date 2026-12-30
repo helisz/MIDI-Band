@@ -22,6 +22,7 @@ import {
   MidiFolderItem,
   OutfitStyle,
   ParsedSong,
+  RollViewMode,
   SoundbankStyle,
   Species,
   ThemeAccentMode,
@@ -82,6 +83,17 @@ import {
 const STORAGE_KEY_LOOKS = 'bauhaus-midi-band-looks-v2';
 const STORAGE_KEY_ACCENT = 'bauhaus-midi-band-accent-v1';
 const STORAGE_KEY_SOUNDBANK = 'bauhaus-midi-band-soundbank-v1';
+const STORAGE_KEY_ROLL_VIEW = 'bauhaus-midi-band-roll-view-v1';
+
+function loadSavedRollView(): RollViewMode {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_ROLL_VIEW);
+    if (raw === 'lanes' || raw === 'roll') return raw;
+  } catch {
+    // ignore
+  }
+  return 'lanes';
+}
 const STORAGE_KEY_LAST_SONG = 'bauhaus-midi-band-last-song-v1';
 const STORAGE_KEY_HISTORY = 'bauhaus-midi-band-history-v1';
 const STORAGE_KEY_ROLL_ZOOM = 'bauhaus-midi-band-roll-zoom-v1';
@@ -252,6 +264,7 @@ export function App() {
   const drawerBackdropPresence = usePresence(drawerOpen, 220);
   const [autoFitRange, setAutoFitRange] = useState(true);
   const [rollZoom, setRollZoom] = useState<number>(loadSavedRollZoom);
+  const [rollViewMode, setRollViewMode] = useState<RollViewMode>(loadSavedRollView);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [loop, setLoop] = useState(true);
   const [masterVolume, setMasterVolume] = useState(0.82);
@@ -296,6 +309,14 @@ export function App() {
       // ignore
     }
   }, [rollZoom]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_ROLL_VIEW, rollViewMode);
+    } catch {
+      // ignore
+    }
+  }, [rollViewMode]);
 
   const showToast = useCallback((message: string) => {
     setToastMsg(message);
@@ -1552,47 +1573,76 @@ export function App() {
                   )}
                 </div>
 
-                {/* Horizontal Timeline Zoom Slider (logarithmic 0.08x .. 3.0x) */}
-                <div
-                  className="roll-header-zoom"
-                  title={t.zoomWrapTitle}
-                >
-                  <button
-                    type="button"
-                    className="roll-zoom-icon-btn"
-                    onClick={() => setRollZoom(1.0)}
-                    aria-label={t.zoomResetAria}
-                    title={t.zoomResetTitle}
+                {/* Right controls: [Lanes | Roll] View Switcher + Horizontal Zoom Slider */}
+                <div className="roll-transport-right">
+                  <div
+                    className="roll-view-switch"
+                    role="group"
+                    aria-label={t.rollViewToggleTitle}
+                    title={t.rollViewToggleTitle}
                   >
-                    <ZoomIn size={14} />
-                  </button>
-                  <input
-                    type="range"
-                    className="roll-header-slider"
-                    min={0}
-                    max={100}
-                    step={0.5}
-                    value={Math.max(
-                      0,
-                      Math.min(100, (Math.log(rollZoom / 0.08) / Math.log(3.0 / 0.08)) * 100)
-                    )}
-                    onChange={(e) => {
-                      const pos = parseFloat(e.target.value);
-                      const nextZoom = 0.08 * Math.pow(3.0 / 0.08, pos / 100);
-                      setRollZoom(Number(nextZoom.toFixed(3)));
-                    }}
-                    aria-label={t.zoomSliderAria}
-                  />
+                    <button
+                      type="button"
+                      className={`roll-view-btn ${rollViewMode === 'lanes' ? 'active' : ''}`}
+                      onClick={() => setRollViewMode('lanes')}
+                    >
+                      {t.rollViewLanes}
+                    </button>
+                    <button
+                      type="button"
+                      className={`roll-view-btn ${rollViewMode === 'roll' ? 'active' : ''}`}
+                      onClick={() => setRollViewMode('roll')}
+                    >
+                      {t.rollViewPitch}
+                    </button>
+                  </div>
+
+                  <div
+                    className="roll-header-zoom"
+                    title={t.zoomWrapTitle}
+                  >
+                    <button
+                      type="button"
+                      className="roll-zoom-icon-btn"
+                      onClick={() => setRollZoom(1.0)}
+                      aria-label={t.zoomResetAria}
+                      title={t.zoomResetTitle}
+                    >
+                      <ZoomIn size={14} />
+                    </button>
+                    <input
+                      type="range"
+                      className="roll-header-slider"
+                      min={0}
+                      max={100}
+                      step={0.5}
+                      value={Math.max(
+                        0,
+                        Math.min(100, (Math.log(rollZoom / 0.08) / Math.log(3.0 / 0.08)) * 100)
+                      )}
+                      onChange={(e) => {
+                        const pos = parseFloat(e.target.value);
+                        const nextZoom = 0.08 * Math.pow(3.0 / 0.08, pos / 100);
+                        setRollZoom(Number(nextZoom.toFixed(3)));
+                      }}
+                      aria-label={t.zoomSliderAria}
+                    />
+                  </div>
                 </div>
               </div>
               <PianoRollCanvas
                 ref={rollRef}
                 song={song}
                 tracks={tracks}
+                characters={characters}
+                selectedCharacterId={selectedCharacterId}
+                viewMode={rollViewMode}
                 accentMode={accentMode}
                 autoFitRange={autoFitRange}
                 zoom={rollZoom}
                 titleHint={t.rollCanvasTitle}
+                instrumentLabels={t.instruments}
+                onSelectCharacter={handleSelectStageCharacter}
                 onSeek={handleSeek}
                 onScrubStart={handleRollScrubStart}
                 onScrubEnd={handleRollScrubEnd}

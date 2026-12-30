@@ -250,3 +250,172 @@ export const SoundbankMenu: React.FC<SoundbankMenuProps> = ({
     </div>
   );
 };
+
+interface MobileTopbarPanelProps {
+  songs: LibrarySongItem[];
+  selectedSongId: string;
+  soundbank: SoundbankStyle;
+  isScanning: boolean;
+  onSelectSong: (song: LibrarySongItem) => void;
+  onChangeSoundbank: (style: SoundbankStyle) => void;
+  onRescanFolder: () => void;
+  onImportClick: () => void;
+  onClose: () => void;
+}
+
+/**
+ * Single-layer Bauhaus Tab Dropdown Panel for mobile topbar (Plan A: zero nested dropdowns).
+ */
+export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
+  songs,
+  selectedSongId,
+  soundbank,
+  isScanning,
+  onSelectSong,
+  onChangeSoundbank,
+  onRescanFolder,
+  onImportClick,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<'songs' | 'soundbank'>('songs');
+
+  return (
+    <div className="mobile-menu-panel" role="dialog" aria-label="曲目与音色菜单">
+      {/* Top Tab Strip + Import Action */}
+      <div className="mobile-panel-head">
+        <div className="mobile-panel-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'songs'}
+            className={`mobile-panel-tab ${activeTab === 'songs' ? 'active' : ''}`}
+            onClick={() => setActiveTab('songs')}
+          >
+            <Music2 size={13} />
+            <span>曲目 ({songs.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'soundbank'}
+            className={`mobile-panel-tab ${activeTab === 'soundbank' ? 'active' : ''}`}
+            onClick={() => setActiveTab('soundbank')}
+          >
+            <Sparkles size={13} />
+            <span>音色</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="mobile-panel-import-btn"
+          onClick={() => {
+            onClose();
+            onImportClick();
+          }}
+        >
+          <Upload size={13} />
+          <span>导入</span>
+        </button>
+      </div>
+
+      {/* Tab 1: Flat Scrollable Song List */}
+      {activeTab === 'songs' && (
+        <>
+          <div className="mobile-panel-list" role="listbox" aria-label="MIDI 曲目列表">
+            {songs.length === 0 && (
+              <div className="dropdown-empty">未在 midi 目录找到 .mid 文件</div>
+            )}
+            {songs.map((item) => {
+              const isSelected = item.id === selectedSongId;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={`dropdown-option ${isSelected ? 'selected' : ''}`}
+                  onClick={() => {
+                    onSelectSong(item);
+                    onClose();
+                  }}
+                >
+                  <div className="option-main">
+                    <div className="option-title-row">
+                      <span className="option-title">{item.title}</span>
+                      {item.source === 'uploaded' && (
+                        <span className="option-tag">本地</span>
+                      )}
+                    </div>
+                    <div className="option-meta">
+                      {item.status === 'ready' && item.trackCount !== undefined ? (
+                        <>
+                          <span>{item.trackCount} 轨</span>
+                          <span>·</span>
+                          <span>{item.bpm ?? '--'} BPM</span>
+                          <span>·</span>
+                          <span>{formatShortDuration(item.duration)}</span>
+                        </>
+                      ) : item.status === 'parsing' ? (
+                        <span>正在解析 MIDI...</span>
+                      ) : item.status === 'error' ? (
+                        <span className="meta-error">解析失败，点击重试</span>
+                      ) : (
+                        <span>待解析</span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="option-check">
+                    {isSelected && <Check size={15} />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mobile-panel-footer">
+            <button
+              type="button"
+              className="dropdown-mini-btn"
+              onClick={onRescanFolder}
+              disabled={isScanning}
+            >
+              <FolderSync size={12} className={isScanning ? 'spin-icon' : ''} />
+              <span>{isScanning ? '扫描中...' : '扫描目录'}</span>
+            </button>
+            <span className="mobile-panel-hint">已解析曲目自动缓存</span>
+          </div>
+        </>
+      )}
+
+      {/* Tab 2: Flat 2-Column Soundbank Grid */}
+      {activeTab === 'soundbank' && (
+        <div className="mobile-soundbank-grid" role="listbox" aria-label="整体 MIDI 音色风格">
+          {(Object.keys(SOUNDBANK_STYLES) as SoundbankStyle[]).map((key) => {
+            const sb = SOUNDBANK_STYLES[key];
+            const isSelected = key === soundbank;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`mobile-sb-card ${isSelected ? 'selected' : ''}`}
+                onClick={() => {
+                  onChangeSoundbank(key);
+                  onClose();
+                }}
+              >
+                <div className="mobile-sb-top">
+                  <span className="mobile-sb-title">{sb.shortLabel}</span>
+                  {isSelected && <Check size={13} />}
+                </div>
+                <span className="mobile-sb-desc">{sb.description}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -8,6 +8,7 @@ import {
   PanelRightClose,
   Music,
   SlidersHorizontal,
+  ChevronDown,
 } from 'lucide-react';
 import {
   AccessoryType,
@@ -46,7 +47,7 @@ import {
   PianoRollHandle,
 } from './components/PianoRollCanvas';
 import { ConfigPanel } from './components/ConfigPanel';
-import { SongPickerMenu, SoundbankMenu } from './components/TopbarMenus';
+import { MobileTopbarPanel, SongPickerMenu, SoundbankMenu } from './components/TopbarMenus';
 
 const STORAGE_KEY_LOOKS = 'bauhaus-midi-band-looks-v2';
 const STORAGE_KEY_ACCENT = 'bauhaus-midi-band-accent-v1';
@@ -115,7 +116,6 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Direct DOM refs for 60fps HUD telemetry (zero React re-renders!)
-  const hudBarBeatRef = useRef<HTMLSpanElement | null>(null);
   const hudTimeRef = useRef<HTMLSpanElement | null>(null);
   const hudBpmRef = useRef<HTMLSpanElement | null>(null);
   const progressFillRef = useRef<HTMLDivElement | null>(null);
@@ -136,6 +136,8 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth > 980 : true
   );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const topToolbarRef = useRef<HTMLElement | null>(null);
   const [stageRatio, setStageRatio] = useState(0.56);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
   const panelsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -335,12 +337,8 @@ export function App() {
         stageRef.current?.updateFrame(snapshot);
 
         // Update HUD telemetry directly on DOM nodes
-        if (hudBarBeatRef.current) {
-          const barStr = String(snapshot.bar).padStart(2, '0');
-          hudBarBeatRef.current.textContent = `${barStr}.${snapshot.beat}`;
-        }
         if (hudTimeRef.current) {
-          hudTimeRef.current.textContent = `${formatTimecode(snapshot.currentTime)} / ${formatTimecode(snapshot.duration)}`;
+          hudTimeRef.current.textContent = formatTimecode(snapshot.currentTime);
         }
         if (hudBpmRef.current) {
           hudBpmRef.current.textContent = `${Math.round(snapshot.bpm * engine.getPlaybackRate())} bpm`;
@@ -377,9 +375,52 @@ export function App() {
     setIsPlaying(false);
   }, []);
 
+  const wasPlayingBeforeScrubRef = useRef(false);
+
   const handleSeek = useCallback((seconds: number) => {
     engineRef.current?.seek(seconds);
   }, []);
+
+  const handleRollScrubStart = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (engine.getIsPlaying()) {
+      wasPlayingBeforeScrubRef.current = true;
+      engine.pause();
+    } else {
+      wasPlayingBeforeScrubRef.current = false;
+    }
+  }, []);
+
+  const handleRollScrubEnd = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine || !song) return;
+    if (wasPlayingBeforeScrubRef.current) {
+      wasPlayingBeforeScrubRef.current = false;
+      void engine.play();
+      setIsPlaying(true);
+    }
+  }, [song]);
+
+  // Close mobile topbar dropdown when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (topToolbarRef.current && topToolbarRef.current.contains(target)) return;
+      setMobileMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [mobileMenuOpen]);
 
   // Keyboard shortcut: Space to Play/Pause
   useEffect(() => {
@@ -612,8 +653,8 @@ export function App() {
         </div>
       )}
 
-      {/* Top Bauhaus Transport & Song Toolbar (Responsive 1-row desktop / 2-row mobile) */}
-      <header className="top-toolbar">
+      {/* Top Bauhaus Toolbar (Desktop 1-row / Mobile Logo + Dropdown + Config) */}
+      <header ref={topToolbarRef} className="top-toolbar">
         <div className="brand-block">
           <div className="bauhaus-logo" aria-hidden="true">
             <span className="b-sq" />
@@ -625,28 +666,8 @@ export function App() {
           </div>
         </div>
 
+        {/* Desktop inline controls (hidden on <= 980px, replaced by single-layer MobileTopbarPanel) */}
         <div className="toolbar-controls">
-          <button
-            className={`transport-btn primary ${isPlaying ? 'playing' : ''}`}
-            onClick={() => void togglePlay()}
-            disabled={!song}
-            title="播放 / 暂停 (Space)"
-          >
-            {isPlaying ? <Pause size={16} /> : <Play size={16} />}
-            <span>{isPlaying ? '暂停' : '播放'}</span>
-          </button>
-
-          <button
-            className="transport-btn icon-only-btn"
-            onClick={handleStop}
-            disabled={!song}
-            title="停止并回到开头"
-            aria-label="停止"
-          >
-            <Square size={14} />
-          </button>
-
-          {/* Custom Bauhaus Song Picker Dropdown (auto-discovered MIDI folder + cached) */}
           <SongPickerMenu
             songs={librarySongs}
             selectedSongId={selectedSongId}
@@ -656,7 +677,6 @@ export function App() {
             onImportClick={() => fileInputRef.current?.click()}
           />
 
-          {/* Custom Bauhaus Global Soundbank Dropdown */}
           <SoundbankMenu
             soundbank={soundbank}
             onChangeSoundbank={setSoundbank}
@@ -665,12 +685,24 @@ export function App() {
 
         <div className="toolbar-actions">
           <button
-            className="transport-btn"
+            type="button"
+            className={`transport-btn mobile-menu-toggle ${mobileMenuOpen ? 'active-toggle' : ''}`}
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            aria-expanded={mobileMenuOpen}
+            aria-label="展开曲目与音色菜单"
+          >
+            <Music size={14} />
+            <span>菜单</span>
+            <ChevronDown size={14} className={`trigger-chevron ${mobileMenuOpen ? 'rotated' : ''}`} />
+          </button>
+
+          <button
+            className="transport-btn desktop-import-btn"
             onClick={() => fileInputRef.current?.click()}
             title="上传本地 .mid 文件"
           >
             <Upload size={15} />
-            <span className="hide-xs">导入</span>
+            <span className="hide-sm">导入</span>
           </button>
           <input
             ref={fileInputRef}
@@ -686,7 +718,10 @@ export function App() {
 
           <button
             className={`transport-btn drawer-toggle ${drawerOpen ? 'active-toggle' : ''}`}
-            onClick={() => setDrawerOpen((v) => !v)}
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setDrawerOpen((v) => !v);
+            }}
             title={drawerOpen ? '收起配置面板' : '展开音轨与角色配置'}
           >
             <span className="hide-sm-icon">
@@ -698,6 +733,21 @@ export function App() {
             <span>{drawerOpen ? '收起' : '配置'}</span>
           </button>
         </div>
+
+        {/* Mobile single-layer Tab Dropdown Panel (Plan A: Songs / Soundbank + Import, zero nesting) */}
+        {mobileMenuOpen && (
+          <MobileTopbarPanel
+            songs={librarySongs}
+            selectedSongId={selectedSongId}
+            soundbank={soundbank}
+            isScanning={isScanningLibrary}
+            onSelectSong={(item) => void selectLibrarySong(item)}
+            onChangeSoundbank={setSoundbank}
+            onRescanFolder={() => void scanAndHydrateLibrary(false)}
+            onImportClick={() => fileInputRef.current?.click()}
+            onClose={() => setMobileMenuOpen(false)}
+          />
+        )}
       </header>
 
       {/* Main Content Grid: Vertical Bauhaus Poster Stage + Studio Drawer */}
@@ -706,47 +756,7 @@ export function App() {
           {errorMsg && <div className="error-banner">{errorMsg}</div>}
           {loadingText && <div className="loading-banner">{loadingText}</div>}
 
-          {/* === LAYER 1: TOP TELEMETRY HUD === */}
-          <div className="hud-strip">
-            <div className="hud-left">
-              <span ref={hudBpmRef} className="hud-mono">
-                {song ? `${Math.round(song.initialBpm)} bpm` : '-- bpm'}
-              </span>
-              <span className="hud-sep">/</span>
-              <span className="hud-mono">
-                {song ? `${song.initialTimeSig[0]}/${song.initialTimeSig[1]}` : '4/4'}
-              </span>
-              <span className="hud-sep">/</span>
-              <span className="hud-mono">{tracks.length} tracks</span>
-              <span className="hud-sep">/</span>
-              <span className="hud-mono">{song?.totalNotes ?? 0} notes</span>
-            </div>
-
-            <div className="hud-right">
-              <span ref={hudBarBeatRef} className="hud-barbeat">
-                01.1
-              </span>
-              <span ref={hudTimeRef} className="hud-time">
-                00:00.00 / {formatTimecode(song?.duration ?? 0)}
-              </span>
-            </div>
-          </div>
-
-          {/* Slim clickable Bauhaus Progress Bar */}
-          <div
-            className="progress-track"
-            onClick={(e) => {
-              if (!song) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              handleSeek(ratio * song.duration);
-            }}
-            title="点击跳转进度"
-          >
-            <div ref={progressFillRef} className="progress-fill" />
-          </div>
-
-          {/* === LAYER 2 & 3: RESIZABLE BAND STAGE + PIANO ROLL === */}
+          {/* === LAYER 1 & 2: RESIZABLE BAND STAGE + UNIFIED ROLL TRANSPORT DECK === */}
           <div ref={panelsContainerRef} className="panels-split-area">
             {/* === LAYER 2: UPPER BAND STAGE === */}
             <div
@@ -789,20 +799,73 @@ export function App() {
               <span className="panel-splitter-bar" />
             </div>
 
-            {/* === LAYER 3: LOWER PIANO ROLL & 5-LANE DRUMS === */}
+            {/* === LAYER 2: LOWER PIANO ROLL & UNIFIED 2-ROW TRANSPORT DECK (Plan A) === */}
             <div
               className="framed-panel roll-panel"
               style={{ flex: `${1 - stageRatio} 1 0%` }}
             >
-              <div className="frame-label-bar roll-header-bar">
-                <div className="roll-header-left">
-                  <span className="frame-tag">roll</span>
-                  <span className="frame-meta roll-meta-hint">
-                    {autoFitRange ? 'auto pitch range' : 'C1–C5'} · KK / SN / TM / HH / CY
+              {/* Row 1: Full-width clickable Progress Bar */}
+              <div
+                className="progress-track roll-progress-track"
+                onClick={(e) => {
+                  if (!song) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  handleSeek(ratio * song.duration);
+                }}
+                title="点击跳转进度"
+              >
+                <div ref={progressFillRef} className="progress-fill" />
+              </div>
+
+              {/* Row 2: Play/Stop + Bar.Beat / Time / BPM & Info + Horizontal Zoom Slider */}
+              <div className="roll-transport-bar">
+                <div className="roll-transport-left">
+                  <button
+                    className={`roll-ctrl-btn primary ${isPlaying ? 'playing' : ''}`}
+                    onClick={() => void togglePlay()}
+                    disabled={!song}
+                    title="播放 / 暂停 (Space)"
+                    aria-label={isPlaying ? '暂停' : '播放'}
+                  >
+                    {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+                  </button>
+
+                  <button
+                    className="roll-ctrl-btn"
+                    onClick={handleStop}
+                    disabled={!song}
+                    title="停止并回到开头"
+                    aria-label="停止"
+                  >
+                    <Square size={11} />
+                  </button>
+
+                  <span className="hud-time roll-time">
+                    <span ref={hudTimeRef} className="roll-time-current">
+                      00:00.00
+                    </span>
+                    <span className="roll-time-total">
+                      {' / '}
+                      {formatTimecode(song?.duration ?? 0)}
+                    </span>
                   </span>
+
+                  <div className="roll-info-meta">
+                    <span className="hud-sep">·</span>
+                    <span ref={hudBpmRef} className="hud-mono">
+                      {song ? `${Math.round(song.initialBpm)} bpm` : '-- bpm'}
+                    </span>
+                    <span className="hud-sep">·</span>
+                    <span className="hud-mono">
+                      {song ? `${song.initialTimeSig[0]}/${song.initialTimeSig[1]}` : '4/4'}
+                    </span>
+                    <span className="hud-sep hide-md">·</span>
+                    <span className="hud-mono hide-md">{tracks.length}轨</span>
+                  </div>
                 </div>
 
-                {/* Horizontal Timeline Zoom Slider (logarithmic 0.08x .. 3.0x, replaces "drag to seek") */}
+                {/* Horizontal Timeline Zoom Slider (logarithmic 0.08x .. 3.0x) */}
                 <div
                   className="roll-header-zoom"
                   title="水平缩放时间轴（高度不变，点击倍率重置 1.0x）"
@@ -864,6 +927,8 @@ export function App() {
                 autoFitRange={autoFitRange}
                 zoom={rollZoom}
                 onSeek={handleSeek}
+                onScrubStart={handleRollScrubStart}
+                onScrubEnd={handleRollScrubEnd}
               />
             </div>
           </div>

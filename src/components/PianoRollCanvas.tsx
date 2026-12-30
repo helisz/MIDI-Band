@@ -40,6 +40,8 @@ interface PianoRollCanvasProps {
   autoFitRange: boolean;
   zoom: number;
   onSeek: (seconds: number) => void;
+  onScrubStart?: () => void;
+  onScrubEnd?: () => void;
 }
 
 const DRUM_LANES: DrumLane[] = ['KK', 'SN', 'TM', 'HH', 'CY'];
@@ -53,7 +55,7 @@ const TOP_HEADER_HEIGHT = 20;
 const DRUM_AREA_HEIGHT = 86;
 
 export const PianoRollCanvas = forwardRef<PianoRollHandle, PianoRollCanvasProps>(
-  ({ song, tracks, accentMode, autoFitRange, zoom, onSeek }, ref) => {
+  ({ song, tracks, accentMode, autoFitRange, zoom, onSeek, onScrubStart, onScrubEnd }, ref) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -74,6 +76,7 @@ export const PianoRollCanvas = forwardRef<PianoRollHandle, PianoRollCanvasProps>
     const triggeredIdsRef = useRef<Set<number>>(new Set());
     const lastTimeRef = useRef<number>(0);
     const isDraggingRef = useRef<boolean>(false);
+    const hasDraggedRef = useRef<boolean>(false);
     const dragStartXRef = useRef<number>(0);
     const dragStartSongTimeRef = useRef<number>(0);
 
@@ -565,31 +568,28 @@ export const PianoRollCanvas = forwardRef<PianoRollHandle, PianoRollCanvasProps>
       },
     }));
 
-    // Interactive click & drag-to-scrub on the Piano Roll
+    // Smooth drag/touch-only scrubbing on the Piano Roll (clicks do not jump; releases resume playback)
     const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
       if (!song) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       canvas.setPointerCapture(e.pointerId);
       isDraggingRef.current = true;
+      hasDraggedRef.current = false;
       dragStartXRef.current = e.clientX;
       dragStartSongTimeRef.current = lastTimeRef.current;
-
-      // Also support direct jump relative to playhead on click
-      const rect = canvas.getBoundingClientRect();
-      const localX = e.clientX - rect.left;
-      const playheadX = GUTTER_WIDTH + (rect.width - GUTTER_WIDTH) * PLAYHEAD_RATIO;
-      const pps = BASE_PIXELS_PER_SECOND * zoomRef.current;
-      const deltaSeconds = (localX - playheadX) / pps;
-      const nextTime = Math.max(0, Math.min(song.duration, lastTimeRef.current + deltaSeconds));
-      dragStartSongTimeRef.current = nextTime;
-      onSeek(nextTime);
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
       if (!isDraggingRef.current || !song) return;
       const dx = e.clientX - dragStartXRef.current;
-      const pps = BASE_PIXELS_PER_SECOND * zoomRef.current;
+      if (!hasDraggedRef.current) {
+        if (Math.abs(dx) < 4) return;
+        hasDraggedRef.current = true;
+        containerRef.current?.classList.add('is-grabbing');
+        onScrubStart?.();
+      }
+      const pps = BASE_PIXELS_PER_SECOND * Math.max(0.05, zoomRef.current);
       // Dragging left pulls future notes toward playhead (advances time)
       const nextTime = Math.max(
         0,
@@ -600,15 +600,25 @@ export const PianoRollCanvas = forwardRef<PianoRollHandle, PianoRollCanvasProps>
 
     const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
       if (!isDraggingRef.current) return;
+      const didDrag = hasDraggedRef.current;
       isDraggingRef.current = false;
-      canvasRef.current?.releasePointerCapture(e.pointerId);
+      hasDraggedRef.current = false;
+      containerRef.current?.classList.remove('is-grabbing');
+      try {
+        canvasRef.current?.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if capture was already released
+      }
+      if (didDrag) {
+        onScrubEnd?.();
+      }
     };
 
     return (
       <div
         ref={containerRef}
         className="roll-canvas-wrap"
-        title="点击或左右拖拽卷帘可跳转播放进度"
+        title="左右滑动或拖动卷帘可流畅定位，松手继续播放"
       >
         <canvas
           ref={canvasRef}

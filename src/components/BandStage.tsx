@@ -27,7 +27,10 @@ interface BandStageProps {
   accentMode: ThemeAccentMode;
   autoFocusEnabled: boolean;
   openingSeq: number;
+  curtainStandby: boolean;
+  curtainTapHint?: string;
   songTitle?: string;
+  onCurtainClick?: () => void;
   onSelectCharacter: (id: string | null) => void;
 }
 
@@ -191,13 +194,15 @@ const MIN_STAGE_ZOOM = 1;
 const MAX_PINCH_ZOOM = 5;
 const MAX_AUTO_FOCUS_ZOOM = 2.4;
 const FOCUS_ACTIVE_HOLD_SEC = 1.65;
-const FOCUS_COOLDOWN_MS = 1450;
-const FOCUS_OFFSCREEN_COOLDOWN_MS = 450;
-const FOCUS_DWELL_MS = 380;
-const FOCUS_OFFSCREEN_DWELL_MS = 180;
+const FOCUS_COOLDOWN_MS = 2200;
+const FOCUS_OFFSCREEN_COOLDOWN_MS = 750;
+const FOCUS_DWELL_MS = 520;
+const FOCUS_OFFSCREEN_DWELL_MS = 260;
 const PINCH_SPRING_BACK_MS = 280;
-const OPENING_CAMERA_DELAY_MS = 90;
-const OPENING_CAMERA_DURATION_MS = 1220;
+export const CURTAIN_HOLD_MS = 3000;
+export const CURTAIN_OPEN_MS = 960;
+export const POST_CURTAIN_PLAY_DELAY_MS = 1000;
+const OPENING_CAMERA_DURATION_MS = 1480;
 const OPENING_START_ZOOM = 0.78;
 
 interface CameraPose {
@@ -238,17 +243,22 @@ function estimateJostUpperWidth(text: string, fontSize: number): number {
   return (units + spacing) * fontSize;
 }
 
-function buildFloorTitleLayout(
-  rawTitle: string | undefined,
-  maxWidth: number
-): { lines: string[]; fontSize: number; lineHeight: number } {
-  if (!rawTitle || maxWidth <= 20) return { lines: [], fontSize: 32, lineHeight: 34 };
-  const cleaned = rawTitle
+function formatDisplaySongTitle(rawTitle: string | undefined): string {
+  if (!rawTitle) return '';
+  return rawTitle
     .replace(/\.mid(i)?$/i, '')
     .replace(/[-_–—·]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
+}
+
+function buildFloorTitleLayout(
+  rawTitle: string | undefined,
+  maxWidth: number
+): { lines: string[]; fontSize: number; lineHeight: number } {
+  if (!rawTitle || maxWidth <= 20) return { lines: [], fontSize: 32, lineHeight: 34 };
+  const cleaned = formatDisplaySongTitle(rawTitle);
   if (!cleaned) return { lines: [], fontSize: 32, lineHeight: 34 };
 
   const words = cleaned.split(' ').filter(Boolean);
@@ -388,10 +398,13 @@ const BG_BAR_XS = [310, 425, 540, 655, 770];
 
 interface StageCurtainsProps {
   phase: 'closed' | 'opening';
+  standby?: boolean;
+  tapHint?: string;
   accentPrimary: string;
   accentSecondary: string;
   accentTertiary: string;
   songTitle?: string;
+  onCurtainClick?: () => void;
 }
 
 /**
@@ -399,7 +412,16 @@ interface StageCurtainsProps {
  * along a smooth cubic-Bezier arc, unmounting completely once open).
  */
 const StageCurtains: React.FC<StageCurtainsProps> = React.memo(
-  ({ phase, accentPrimary, accentSecondary, accentTertiary, songTitle }) => {
+  ({
+    phase,
+    standby = false,
+    tapHint,
+    accentPrimary,
+    accentSecondary: _accentSecondary,
+    accentTertiary: _accentTertiary,
+    songTitle,
+    onCurtainClick,
+  }) => {
     const leftBodyRef = useRef<SVGPathElement | null>(null);
     const leftTrimRef = useRef<SVGPathElement | null>(null);
     const leftFold1Ref = useRef<SVGPathElement | null>(null);
@@ -471,7 +493,7 @@ const StageCurtains: React.FC<StageCurtainsProps> = React.memo(
       }
 
       const startMs = performance.now();
-      const durationMs = 960;
+      const durationMs = CURTAIN_OPEN_MS;
       let rafId = 0;
 
       const step = (now: number) => {
@@ -488,7 +510,31 @@ const StageCurtains: React.FC<StageCurtainsProps> = React.memo(
     }, [phase, applyCurtainProgress]);
 
     return (
-      <div className={`stage-curtains phase-${phase}`} aria-hidden="true">
+      <div
+        className={`stage-curtains phase-${phase} ${standby && phase === 'closed' ? 'is-standby' : ''}`}
+        onClick={
+          standby && phase === 'closed' && onCurtainClick
+            ? (e) => {
+                e.stopPropagation();
+                onCurtainClick();
+              }
+            : undefined
+        }
+        role={standby && phase === 'closed' ? 'button' : undefined}
+        tabIndex={standby && phase === 'closed' ? 0 : undefined}
+        aria-label={standby && phase === 'closed' ? tapHint || songTitle : undefined}
+        onKeyDown={
+          standby && phase === 'closed' && onCurtainClick
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onCurtainClick();
+                }
+              }
+            : undefined
+        }
+        aria-hidden={standby && phase === 'closed' ? undefined : true}
+      >
         <svg
           className="stage-curtains-svg"
           viewBox="0 0 1000 500"
@@ -582,14 +628,17 @@ const StageCurtains: React.FC<StageCurtainsProps> = React.memo(
           </g>
         </svg>
 
-        <div className="stage-curtain-clasp">
-          <span className="clasp-shapes">
-            <i className="b-sq" style={{ background: accentPrimary }} />
-            <i className="b-ci" style={{ background: accentSecondary }} />
-            <i className="b-tr" style={{ borderBottomColor: accentTertiary }} />
-          </span>
-          {songTitle && <span className="clasp-title">{songTitle}</span>}
-        </div>
+        {/* Left-curtain vertically centered, left-aligned light logo typography (no box) */}
+        {songTitle && (
+          <div className="stage-curtain-title">
+            <div className="stage-curtain-title-text">
+              {formatDisplaySongTitle(songTitle)}
+            </div>
+            {standby && tapHint && (
+              <div className="stage-curtain-hint">{tapHint}</div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -605,7 +654,10 @@ export const BandStage = React.memo(
         accentMode,
         autoFocusEnabled,
         openingSeq,
+        curtainStandby,
+        curtainTapHint,
         songTitle,
+        onCurtainClick,
         onSelectCharacter,
       },
       ref
@@ -614,10 +666,11 @@ export const BandStage = React.memo(
       const svgRef = useRef<SVGSVGElement | null>(null);
       const domMapRef = useRef<Map<string, CharacterDomRefs>>(new Map());
       const audienceClusterRefs = useRef<Array<SVGGElement | null>>([]);
-      const spotlightRefs = useRef<Array<SVGPolygonElement | null>>([]);
+      const spotlightRefs = useRef<Array<SVGGElement | null>>([]);
 
       // Stage Curtain Opening & Cinematic Camera Push-In state
       const [curtainPhase, setCurtainPhase] = useState<'idle' | 'closed' | 'opening'>('idle');
+      const prevStandbyRef = useRef<boolean>(curtainStandby);
       const openingZoomRef = useRef<number>(1);
       const openingAnimRef = useRef<{ active: boolean; startMs: number }>({
         active: false,
@@ -833,7 +886,7 @@ export const BandStage = React.memo(
       stageDirtyRef.current = true;
     }, [applyStageViewBox, syncPinchDisplay]);
 
-    // Commit a non-linear ease-in-out focus camera transition
+    // Commit a slow, graceful non-linear ease-in-out focus camera transition
     const commitFocusTarget = useCallback(
       (nextPose: CameraPose, nowMs: number, customDurationMs?: number) => {
         const cur = focusCurrentRef.current;
@@ -841,7 +894,7 @@ export const BandStage = React.memo(
         const distNorm = Math.hypot(nextPose.cx - cur.cx, nextPose.cy - cur.cy) / bw;
         const zoomDiff = Math.abs(nextPose.zoom - cur.zoom);
         const travel = Math.max(distNorm, zoomDiff / 1.4);
-        const dur = customDurationMs ?? clamp(960 + travel * 820, 960, 1720);
+        const dur = customDurationMs ?? clamp(1850 + travel * 1350, 1850, 3200);
 
         focusStartRef.current = { ...cur };
         focusTargetRef.current = { ...nextPose };
@@ -860,7 +913,7 @@ export const BandStage = React.memo(
         const base = currentViewBoxRef.current;
         const full = { cx: base[0] + base[2] / 2, cy: base[1] + base[3] / 2, zoom: 1 };
         if (focusCurrentRef.current.zoom > 1.01 || focusTargetRef.current.zoom > 1.01) {
-          commitFocusTarget(full, performance.now(), 720);
+          commitFocusTarget(full, performance.now(), 1350);
         }
       }
     }, [autoFocusEnabled, commitFocusTarget]);
@@ -879,9 +932,40 @@ export const BandStage = React.memo(
       stageDirtyRef.current = true;
     }, [characters.length, targetViewBox]);
 
+    // Standby closed curtain mode (entered from Welcome with a recent song; opens immediately when released)
+    useEffect(() => {
+      const wasStandby = prevStandbyRef.current;
+      prevStandbyRef.current = curtainStandby;
+
+      if (curtainStandby) {
+        currentViewBoxRef.current = [...targetViewBoxRef.current] as ViewBoxTuple;
+        openingZoomRef.current = OPENING_START_ZOOM;
+        openingAnimRef.current = { active: false, startMs: 0 };
+        stageDirtyRef.current = true;
+        applyStageViewBox();
+        setCurtainPhase('closed');
+        return;
+      }
+
+      if (wasStandby && !curtainStandby) {
+        openingZoomRef.current = OPENING_START_ZOOM;
+        openingAnimRef.current = {
+          active: true,
+          startMs: performance.now() + 40,
+        };
+        stageDirtyRef.current = true;
+        applyStageViewBox();
+        setCurtainPhase('opening');
+        const doneTimer = window.setTimeout(() => {
+          setCurtainPhase('idle');
+        }, CURTAIN_OPEN_MS + 120);
+        return () => window.clearTimeout(doneTimer);
+      }
+    }, [curtainStandby, applyStageViewBox]);
+
     // Theatrical Stage Curtain Opening + Wide-to-1x Camera Push-In whenever a new song opens
     useEffect(() => {
-      if (openingSeq <= 0) return;
+      if (openingSeq <= 0 || curtainStandby) return;
 
       // Snap base viewBox immediately behind closed curtains so the new cast starts cleanly framed
       currentViewBoxRef.current = [...targetViewBoxRef.current] as ViewBoxTuple;
@@ -902,7 +986,7 @@ export const BandStage = React.memo(
       openingZoomRef.current = OPENING_START_ZOOM;
       openingAnimRef.current = {
         active: true,
-        startMs: performance.now() + OPENING_CAMERA_DELAY_MS,
+        startMs: performance.now() + CURTAIN_HOLD_MS + 60,
       };
       stageDirtyRef.current = true;
       applyStageViewBox();
@@ -913,10 +997,10 @@ export const BandStage = React.memo(
       const raf = window.requestAnimationFrame(() => {
         openTimer = window.setTimeout(() => {
           setCurtainPhase('opening');
-        }, 120);
+        }, CURTAIN_HOLD_MS);
         doneTimer = window.setTimeout(() => {
           setCurtainPhase('idle');
-        }, 1180);
+        }, CURTAIN_HOLD_MS + CURTAIN_OPEN_MS + 120);
       });
 
       return () => {
@@ -1303,7 +1387,7 @@ export const BandStage = React.memo(
           }
         } else if (!isPlaying && focusTargetRef.current.zoom > 1.01) {
           // Smoothly glide back to full stage overview when paused/stopped
-          commitFocusTarget(fullPose, nowMs, 820);
+          commitFocusTarget(fullPose, nowMs, 1350);
         }
 
         // Advance active S-curve focus animation at smooth 60fps
@@ -1997,10 +2081,13 @@ export const BandStage = React.memo(
         {curtainPhase !== 'idle' && (
           <StageCurtains
             phase={curtainPhase}
+            standby={curtainStandby}
+            tapHint={curtainTapHint}
             accentPrimary={theme.primary}
             accentSecondary={theme.secondary}
             accentTertiary={theme.tertiary}
             songTitle={songTitle}
+            onCurtainClick={onCurtainClick}
           />
         )}
         <svg
@@ -2036,17 +2123,29 @@ export const BandStage = React.memo(
               <stop offset="100%" stopColor="#999186" />
             </radialGradient>
 
-            {/* Overhead volumetric spotlight cones */}
+            {/* Overhead volumetric spotlight cones (feathered outer + warm inner core + lens halo) */}
             <linearGradient id="beamWarmGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#FFFDF2" stopOpacity="0.72" />
-              <stop offset="65%" stopColor="#FFF4D8" stopOpacity="0.22" />
+              <stop offset="0%" stopColor="#FFFDF5" stopOpacity="0.62" />
+              <stop offset="35%" stopColor="#FFF7DF" stopOpacity="0.28" />
+              <stop offset="72%" stopColor="#FFF4D8" stopOpacity="0.09" />
               <stop offset="100%" stopColor="#FFF4D8" stopOpacity="0" />
             </linearGradient>
+            <linearGradient id="beamCoreGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.58" />
+              <stop offset="40%" stopColor="#FFFBEB" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="#FFFBEB" stopOpacity="0" />
+            </linearGradient>
             <linearGradient id="beamAccentGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={theme.tertiary} stopOpacity="0.34" />
-              <stop offset="65%" stopColor={theme.primary} stopOpacity="0.1" />
+              <stop offset="0%" stopColor={theme.tertiary} stopOpacity="0.42" />
+              <stop offset="38%" stopColor={theme.primary} stopOpacity="0.18" />
+              <stop offset="76%" stopColor={theme.primary} stopOpacity="0.05" />
               <stop offset="100%" stopColor={theme.primary} stopOpacity="0" />
             </linearGradient>
+            <radialGradient id="lampHaloGrad" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#FFFDF4" stopOpacity="0.95" />
+              <stop offset="38%" stopColor="#FFEFC4" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#FFEFC4" stopOpacity="0" />
+            </radialGradient>
 
             {/* Soft low-light warm-gray audience pit below stage */}
             <linearGradient id="audiencePitGrad" x1="0" y1="0" x2="0" y2="1">
@@ -2267,39 +2366,109 @@ export const BandStage = React.memo(
             </g>
           )}
 
-          {/* Stage Overhead Truss Lamps (snug above performers with reduced top gap) */}
-          {lampXs.map((lx) => (
-            <g key={lx} transform={`translate(${lx}, ${lampY})`}>
-              <rect x="-24" y="-8" width="48" height="12" rx="4" fill="#46433F" stroke="#6E6A64" strokeWidth="1.4" />
-              <ellipse cx="0" cy="5" rx="14" ry="2.8" fill="#FFF9E6" />
-            </g>
-          ))}
-
-          {/* Volumetric Overhead Spotlight Beams */}
-          <polygon
+          {/* === LAYERED VOLUMETRIC OVERHEAD SPOTLIGHT BEAMS (angled toward center stage) === */}
+          <g
             ref={(el) => {
               spotlightRefs.current[0] = el;
             }}
-            points={`${lampXs[0] - 16},${lampY + 6} ${lampXs[0] + 16},${lampY + 6} ${lampXs[0] + 220},456 ${lampXs[0] - 200},456`}
-            fill="url(#beamAccentGrad)"
-            opacity="0.14"
-          />
-          <polygon
+            opacity="0.22"
+            pointerEvents="none"
+          >
+            <polygon
+              points={`${lampXs[0] - 11},${lampY + 9} ${lampXs[0] + 15},${lampY + 6} ${lampXs[0] + 310},456 ${lampXs[0] - 130},456`}
+              fill="url(#beamAccentGrad)"
+            />
+            <polygon
+              points={`${lampXs[0] - 6},${lampY + 9} ${lampXs[0] + 10},${lampY + 7} ${lampXs[0] + 195},456 ${lampXs[0] - 35},456`}
+              fill="url(#beamCoreGrad)"
+              opacity="0.52"
+            />
+          </g>
+          <g
             ref={(el) => {
               spotlightRefs.current[1] = el;
             }}
-            points={`${lampXs[1] - 24},${lampY + 6} ${lampXs[1] + 24},${lampY + 6} ${lampXs[1] + 300},456 ${lampXs[1] - 300},456`}
-            fill="url(#beamWarmGrad)"
-            opacity="0.22"
-          />
-          <polygon
+            opacity="0.28"
+            pointerEvents="none"
+          >
+            <polygon
+              points={`${lampXs[1] - 16},${lampY + 8} ${lampXs[1] + 16},${lampY + 8} ${lampXs[1] + 320},456 ${lampXs[1] - 320},456`}
+              fill="url(#beamWarmGrad)"
+            />
+            <polygon
+              points={`${lampXs[1] - 9},${lampY + 8} ${lampXs[1] + 9},${lampY + 8} ${lampXs[1] + 165},456 ${lampXs[1] - 165},456`}
+              fill="url(#beamCoreGrad)"
+              opacity="0.65"
+            />
+          </g>
+          <g
             ref={(el) => {
               spotlightRefs.current[2] = el;
             }}
-            points={`${lampXs[2] - 16},${lampY + 6} ${lampXs[2] + 16},${lampY + 6} ${lampXs[2] + 200},456 ${lampXs[2] - 220},456`}
-            fill="url(#beamAccentGrad)"
-            opacity="0.14"
-          />
+            opacity="0.22"
+            pointerEvents="none"
+          >
+            <polygon
+              points={`${lampXs[2] - 15},${lampY + 6} ${lampXs[2] + 11},${lampY + 9} ${lampXs[2] + 130},456 ${lampXs[2] - 310},456`}
+              fill="url(#beamAccentGrad)"
+            />
+            <polygon
+              points={`${lampXs[2] - 10},${lampY + 7} ${lampXs[2] + 6},${lampY + 9} ${lampXs[2] + 35},456 ${lampXs[2] - 195},456`}
+              fill="url(#beamCoreGrad)"
+              opacity="0.52"
+            />
+          </g>
+
+          {/* === ARCHITECTURAL THEATER TRUSS RAIL & 3 SCULPTED BAUHAUS SPOTLIGHTS === */}
+          <g className="stage-lighting-rig" pointerEvents="none">
+            <rect x="-900" y={lampY - 17} width="2880" height="4.5" fill="#2A2825" opacity="0.72" />
+            <line x1="-900" y1={lampY - 13} x2="1980" y2={lampY - 13} stroke="#6E6A63" strokeWidth="0.9" opacity="0.45" />
+            {lampXs.map((lx, idx) => {
+              const tilt = idx === 0 ? -12 : idx === 2 ? 12 : 0;
+              return (
+                <g key={lx} transform={`translate(${lx}, ${lampY})`}>
+                  {/* Hanging stem & yoke bracket */}
+                  <rect x="-3" y="-16" width="6" height="9" fill="#2B2926" stroke="#171717" strokeWidth="1" />
+                  <path
+                    d="M -13,-8 L -13,-2 Q 0,3 13,-2 L 13,-8"
+                    fill="none"
+                    stroke="#3C3935"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                  />
+                  {/* Sculpted angled spotlight can + glowing warm lens & halo */}
+                  <g transform={`rotate(${tilt})`}>
+                    <circle cx="0" cy="10" r="26" fill="url(#lampHaloGrad)" opacity="0.72" />
+                    <path
+                      d="M -11,-9 L 11,-9 L 17,7 L -17,7 Z"
+                      fill="#2B2926"
+                      stroke="#171717"
+                      strokeWidth="1.6"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M -8,-7 L -2,-7 L -5,5 L -12,5 Z"
+                      fill="#5A554E"
+                      opacity="0.48"
+                    />
+                    {/* Crisp theme accent ring on lamp hood */}
+                    <line
+                      x1="-15"
+                      y1="4.5"
+                      x2="15"
+                      y2="4.5"
+                      stroke={idx === 1 ? '#FFE7A3' : theme.tertiary}
+                      strokeWidth="1.8"
+                      opacity="0.78"
+                    />
+                    {/* Glowing spotlight lens */}
+                    <ellipse cx="0" cy="7.5" rx="13.5" ry="3.2" fill="#FFFDF4" />
+                    <ellipse cx="0" cy="7.5" rx="8.5" ry="1.8" fill="#FFFFFF" />
+                  </g>
+                </g>
+              );
+            })}
+          </g>
 
           {/* Dynamic Back-Row Risers (rendered only for multi-row bands) */}
           {stageLayout.risers.map((riser, idx) => (

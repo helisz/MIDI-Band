@@ -351,9 +351,20 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
           </div>
         </div>
 
-        {/* === ACTION TOOLBAR === */}
+        {/* === ACTION TOOLBAR (Left: Refresh + Back; Right: Upload + "..." menu with New Folder) === */}
         <div className="library-toolbar">
           <div className="library-toolbar-left">
+            <button
+              type="button"
+              className="lib-icon-btn"
+              onClick={onRefresh}
+              disabled={loading}
+              title={t.refreshCloudBtn}
+              aria-label={t.refreshCloudBtn}
+            >
+              <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
+            </button>
+
             {currentPath !== '' && (
               <button
                 type="button"
@@ -364,22 +375,9 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                 <span>{t.goUp}</span>
               </button>
             )}
+          </div>
 
-            {isCloudMode && (
-              <button
-                type="button"
-                className="lib-action-btn"
-                onClick={() => {
-                  setCreatingFolder((v) => !v);
-                  setFolderErr('');
-                  window.setTimeout(() => folderInputRef.current?.focus(), 40);
-                }}
-              >
-                <FolderPlus size={14} />
-                <span>{t.newFolder}</span>
-              </button>
-            )}
-
+          <div className="library-toolbar-right">
             <button
               type="button"
               className="lib-action-btn primary"
@@ -402,19 +400,40 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                 e.target.value = '';
               }}
             />
-          </div>
 
-          <div className="library-toolbar-right">
-            <button
-              type="button"
-              className="lib-icon-btn"
-              onClick={onRefresh}
-              disabled={loading}
-              title={t.refreshCloudBtn}
-              aria-label={t.refreshCloudBtn}
-            >
-              <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
-            </button>
+            {isCloudMode && (
+              <div className="lib-more-wrap">
+                <button
+                  type="button"
+                  className={`lib-icon-btn lib-toolbar-more-btn ${openMenuId === 'toolbar:more' ? 'open' : ''}`}
+                  aria-label={t.moreActionsAria}
+                  aria-expanded={openMenuId === 'toolbar:more'}
+                  onClick={() =>
+                    setOpenMenuId(openMenuId === 'toolbar:more' ? null : 'toolbar:more')
+                  }
+                >
+                  <MoreHorizontal size={15} />
+                </button>
+                {openMenuId === 'toolbar:more' && (
+                  <div className="lib-more-popover" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="lib-more-item"
+                      onClick={() => {
+                        setOpenMenuId(null);
+                        setCreatingFolder((v) => !v);
+                        setFolderErr('');
+                        window.setTimeout(() => folderInputRef.current?.focus(), 40);
+                      }}
+                    >
+                      <FolderPlus size={14} />
+                      <span>{t.newFolder}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

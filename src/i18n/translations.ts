@@ -62,6 +62,8 @@ export interface TranslationDict {
   focusTooltip: string;
   focusToastOn: string;
   focusToastOff: string;
+  curtainTapToPlay: string;
+  songsGuideBubble: string;
   splitterAria: string;
   splitterTitle: string;
   // Roll & Transport
@@ -207,7 +209,7 @@ export interface TranslationDict {
 export const TRANSLATIONS: Record<Language, TranslationDict> = {
   en: {
     docTitle: 'BAUHAUS BAND · Geometric Cat & Dog MIDI Ensemble',
-    welcomeEyebrow: 'BAUHAUS KINETIC STAGE · LIVE MIDI ENGINE',
+    welcomeEyebrow: 'Love from MacMac',
     welcomeHeadline1: 'BAUHAUS',
     welcomeHeadline2: 'BAND',
     welcomeSub:
@@ -235,6 +237,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     focusTooltip: 'Toggle smart camera focus on active performers (up to 2.4×)',
     focusToastOn: 'Smart Focus ON · Smoothly follows active players (up to 2.4×)',
     focusToastOff: 'Smart Focus OFF · Full stage overview',
+    curtainTapToPlay: '▶ TAP CURTAIN TO PLAY',
+    songsGuideBubble: 'Tap Songs to pick a MIDI track and start the show',
     splitterAria: 'Drag vertically to resize Stage and Piano Roll',
     splitterTitle: 'Drag up or down to resize Stage & Roll',
     playPauseTitle: 'Play / Pause (Space)',
@@ -465,7 +469,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
   },
   zh: {
     docTitle: 'BAUHAUS BAND · 包豪斯猫狗 MIDI 乐队',
-    welcomeEyebrow: '包豪斯几何剧场 · 实时 MIDI 演奏引擎',
+    welcomeEyebrow: 'Love from MacMac',
     welcomeHeadline1: 'BAUHAUS',
     welcomeHeadline2: 'BAND',
     welcomeSub:
@@ -493,6 +497,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     focusTooltip: '开启/关闭演奏角色智能聚焦镜头（最高 2.4×）',
     focusToastOn: '舞台智能聚焦已开启 · 自动平滑放大当前演奏乐手（最高 2.4×）',
     focusToastOff: '舞台智能聚焦已关闭 · 保持舞台全景视角',
+    curtainTapToPlay: '▶ 点击幕布开始演奏',
+    songsGuideBubble: '点击这里选择一首曲目，开启剧场演出',
     splitterAria: '上下拖动调整舞台与卷帘高度比例',
     splitterTitle: '上下拖动调整舞台与卷帘高度',
     playPauseTitle: '播放 / 暂停 (Space)',

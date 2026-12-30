@@ -119,8 +119,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             <span className="welcome-headline-accent">{t.welcomeHeadline2}</span>
           </h1>
 
-          <p className="welcome-sub">{t.welcomeSub}</p>
-
           {/* Stacked Actions: Tall Primary Start Button + Compact Language Button */}
           <div className="welcome-actions">
             <button
@@ -141,6 +139,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           </div>
         </div>
       </div>
+
+      <div className="welcome-version">{__APP_VERSION__}</div>
     </div>
   );
 };

@@ -1,7 +1,27 @@
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+function buildAppVersion(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const ymd = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  const hm = `${pad(now.getHours())}${pad(now.getMinutes())}`;
+  let shortHash = 'local';
+  try {
+    shortHash = execSync('git rev-parse --short=5 HEAD', {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .trim()
+      .slice(0, 5);
+  } catch {
+    // fallback when git metadata is unavailable
+  }
+  return `version ${ymd}-${hm}-${shortHash}`;
+}
 
 interface MidiManifestEntry {
   id: string;
@@ -136,6 +156,9 @@ function midiLibraryPlugin(): Plugin {
 
 export default defineConfig({
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(buildAppVersion()),
+  },
   plugins: [react(), midiLibraryPlugin()],
   server: {
     port: 5173,

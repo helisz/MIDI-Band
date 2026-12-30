@@ -51,7 +51,13 @@ import {
 } from './engine/supabaseMidiLibrary';
 import { isSupabaseConfigured } from './lib/supabase';
 import { MidiAudioEngine } from './engine/audioEngine';
-import { BandStage, BandStageHandle } from './components/BandStage';
+import {
+  BandStage,
+  BandStageHandle,
+  CURTAIN_HOLD_MS,
+  CURTAIN_OPEN_MS,
+  POST_CURTAIN_PLAY_DELAY_MS,
+} from './components/BandStage';
 import {
   PianoRollCanvas,
   PianoRollHandle,
@@ -73,7 +79,23 @@ const STORAGE_KEY_ACCENT = 'bauhaus-midi-band-accent-v1';
 const STORAGE_KEY_SOUNDBANK = 'bauhaus-midi-band-soundbank-v1';
 const STORAGE_KEY_LAST_SONG = 'bauhaus-midi-band-last-song-v1';
 const STORAGE_KEY_HISTORY = 'bauhaus-midi-band-history-v1';
+const STORAGE_KEY_ROLL_ZOOM = 'bauhaus-midi-band-roll-zoom-v1';
 const MAX_PLAY_HISTORY = 20;
+
+function loadSavedRollZoom(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_ROLL_ZOOM);
+    if (raw) {
+      const n = parseFloat(raw);
+      if (Number.isFinite(n)) {
+        return Math.max(0.08, Math.min(3.0, Number(n.toFixed(3))));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return 1.0;
+}
 
 function loadSavedHistoryIds(): string[] {
   try {
@@ -210,6 +232,11 @@ export function App() {
   const showWelcomeRef = useRef<boolean>(showWelcome);
   showWelcomeRef.current = showWelcome;
   const [openingSeq, setOpeningSeq] = useState<number>(0);
+  const [curtainStandby, setCurtainStandby] = useState<boolean>(false);
+  const curtainStandbyRef = useRef<boolean>(curtainStandby);
+  curtainStandbyRef.current = curtainStandby;
+  const [showSongsGuide, setShowSongsGuide] = useState<boolean>(false);
+  const guidePresence = usePresence(showSongsGuide && !showWelcome, 200);
   const [autoFocusEnabled, setAutoFocusEnabled] = useState<boolean>(true);
   const [toastMsg, setToastMsg] = useState<string>('');
   const [toastOpen, setToastOpen] = useState<boolean>(false);
@@ -217,10 +244,18 @@ export function App() {
   const toastPresence = usePresence(toastOpen, 220);
   const drawerBackdropPresence = usePresence(drawerOpen, 220);
   const [autoFitRange, setAutoFitRange] = useState(true);
-  const [rollZoom, setRollZoom] = useState(1.0);
+  const [rollZoom, setRollZoom] = useState<number>(loadSavedRollZoom);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [loop, setLoop] = useState(true);
   const [masterVolume, setMasterVolume] = useState(0.82);
+  const pendingAutoPlayTimerRef = useRef<number | null>(null);
+
+  const cancelPendingAutoPlay = useCallback(() => {
+    if (pendingAutoPlayTimerRef.current !== null) {
+      window.clearTimeout(pendingAutoPlayTimerRef.current);
+      pendingAutoPlayTimerRef.current = null;
+    }
+  }, []);
 
   const t = TRANSLATIONS[lang];
   const langRef = useRef<Language>(lang);
@@ -243,8 +278,17 @@ export function App() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      cancelPendingAutoPlay();
     };
-  }, []);
+  }, [cancelPendingAutoPlay]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_ROLL_ZOOM, String(rollZoom));
+    } catch {
+      // ignore
+    }
+  }, [rollZoom]);
 
   const showToast = useCallback((message: string) => {
     setToastMsg(message);
@@ -267,20 +311,69 @@ export function App() {
     });
   }, [showToast]);
 
-  const handleStartFromWelcome = useCallback(() => {
-    setShowWelcome(false);
-    // Unlock Web Audio cleanly inside the user gesture & open stage curtains with camera push-in
-    void engineRef.current?.ensureAudioReady();
-    window.setTimeout(() => {
-      setOpeningSeq((n) => n + 1);
-    }, 90);
-  }, []);
-
   // Persist play history (newest first, deduped, capped at 20)
   const recordPlayHistory = useCallback((songId: string) => {
     if (!songId) return;
     setPlayHistoryIds((prev) => {
       const next = [songId, ...prev.filter((id) => id !== songId)].slice(0, MAX_PLAY_HISTORY);
+      try {
+        localStorage.setItem(STORAGE_KEY_HISTORY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleStartFromWelcome = useCallback(() => {
+    cancelPendingAutoPlay();
+    setShowWelcome(false);
+    // Unlock Web Audio cleanly inside the user gesture
+    void engineRef.current?.ensureAudioReady();
+
+    // Check if there is a recent song (either already loaded, in play history, or last saved)
+    const recentId = playHistoryIds[0] || loadSavedLastSongId();
+    const hasRecentLoaded = Boolean(
+      song || (recentId && librarySongs.some((s) => s.id === recentId))
+    );
+
+    if (hasRecentLoaded || (isScanningLibrary && Boolean(recentId))) {
+      // Enter paused with closed curtain + song title; user can tap curtain or Play to start
+      engineRef.current?.pause();
+      setIsPlaying(false);
+      setCurtainStandby(true);
+      setShowSongsGuide(false);
+    } else {
+      // No recent song -> show onboarding guide bubble pointing to Songs button
+      setCurtainStandby(false);
+      setShowSongsGuide(true);
+    }
+  }, [cancelPendingAutoPlay, isScanningLibrary, librarySongs, playHistoryIds, song]);
+
+  const startFromStandbyCurtain = useCallback(() => {
+    if (!song || !engineRef.current) return;
+    cancelPendingAutoPlay();
+    setCurtainStandby(false);
+    setShowSongsGuide(false);
+    void engineRef.current.ensureAudioReady();
+    if (selectedSongId) {
+      recordPlayHistory(selectedSongId);
+    }
+    // Open curtain immediately on click, then start playback 1s after curtain finishes opening
+    pendingAutoPlayTimerRef.current = window.setTimeout(() => {
+      pendingAutoPlayTimerRef.current = null;
+      if (!engineRef.current || showWelcomeRef.current) return;
+      void engineRef.current.play().then(() => {
+        setIsPlaying(true);
+      });
+    }, CURTAIN_OPEN_MS + POST_CURTAIN_PLAY_DELAY_MS);
+  }, [cancelPendingAutoPlay, recordPlayHistory, selectedSongId, song]);
+
+  // Automatically purge song IDs that no longer exist in the cloud library (persisted to localStorage)
+  const prunePlayHistory = useCallback((validIds: Set<string>) => {
+    setPlayHistoryIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      if (next.length === prev.length) return prev;
       try {
         localStorage.setItem(STORAGE_KEY_HISTORY, JSON.stringify(next));
       } catch {
@@ -325,29 +418,50 @@ export function App() {
     }
   }, [soundbank]);
 
-  const applyParsedSong = useCallback((parsed: ParsedSong, autoPlay = false) => {
-    setSong(parsed);
-    setTracks(parsed.tracks);
-    setIsPlaying(false);
-    setErrorMsg(null);
-    const nextChars = buildCharactersForSong(parsed, lookPrefsRef.current);
-    setCharacters(nextChars);
-    setSelectedCharacterId((prevId) =>
-      prevId && nextChars.some((c) => c.id === prevId) ? prevId : null
-    );
-    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 980;
-    setStageRatio(getAdaptiveStageRatio(nextChars.length, isMobile));
-    engineRef.current?.loadSong(parsed, parsed.tracks);
-    rollRef.current?.clearParticles();
-    if (!showWelcomeRef.current) {
-      setOpeningSeq((n) => n + 1);
-    }
-    if (autoPlay && engineRef.current) {
-      void engineRef.current.play().then(() => {
-        setIsPlaying(true);
-      });
-    }
-  }, []);
+  const applyParsedSong = useCallback(
+    (parsed: ParsedSong, autoPlay = false) => {
+      cancelPendingAutoPlay();
+      setSong(parsed);
+      setTracks(parsed.tracks);
+      setIsPlaying(false);
+      setErrorMsg(null);
+      const nextChars = buildCharactersForSong(parsed, lookPrefsRef.current);
+      setCharacters(nextChars);
+      setSelectedCharacterId((prevId) =>
+        prevId && nextChars.some((c) => c.id === prevId) ? prevId : null
+      );
+      const isMobile = typeof window !== 'undefined' && window.innerWidth <= 980;
+      setStageRatio(getAdaptiveStageRatio(nextChars.length, isMobile));
+      engineRef.current?.loadSong(parsed, parsed.tracks);
+      rollRef.current?.clearParticles();
+
+      if (autoPlay) {
+        setCurtainStandby(false);
+        setShowSongsGuide(false);
+      }
+
+      const willShowCurtain = !showWelcomeRef.current && (autoPlay || !curtainStandbyRef.current);
+      if (willShowCurtain && autoPlay) {
+        setOpeningSeq((n) => n + 1);
+      }
+
+      if (autoPlay && engineRef.current) {
+        // Pre-unlock Web Audio inside the click gesture, then play 1s after curtains finish opening
+        void engineRef.current.ensureAudioReady();
+        const delayMs = willShowCurtain
+          ? CURTAIN_HOLD_MS + CURTAIN_OPEN_MS + POST_CURTAIN_PLAY_DELAY_MS
+          : 0;
+        pendingAutoPlayTimerRef.current = window.setTimeout(() => {
+          pendingAutoPlayTimerRef.current = null;
+          if (!engineRef.current || showWelcomeRef.current) return;
+          void engineRef.current.play().then(() => {
+            setIsPlaying(true);
+          });
+        }, delayMs);
+      }
+    },
+    [cancelPendingAutoPlay]
+  );
 
   const updateSongItemMeta = useCallback(
     (itemId: string, patch: Partial<LibrarySongItem>) => {
@@ -424,17 +538,36 @@ export function App() {
           setLibraryFolders(folders);
           setLibrarySongs((prev) => {
             const uploaded = prev.filter((p) => p.source === 'uploaded');
+            const validIds = new Set<string>([
+              ...songs.map((s) => s.id),
+              ...uploaded.map((u) => u.id),
+            ]);
+            prunePlayHistory(validIds);
             return [...songs, ...uploaded];
           });
 
           if (autoLoadFirst && songs.length > 0) {
-            const savedSongId = loadSavedLastSongId();
-            const firstToLoad =
-              (savedSongId ? songs.find((d) => d.id === savedSongId) : undefined) ||
-              songs[0];
-            await selectLibrarySong(firstToLoad);
+            const recentId = loadSavedHistoryIds()[0] || loadSavedLastSongId();
+            const recentSong = recentId ? songs.find((d) => d.id === recentId) : undefined;
+            if (recentSong) {
+              await selectLibrarySong(recentSong, false);
+              if (!showWelcomeRef.current) {
+                setCurtainStandby(true);
+                setShowSongsGuide(false);
+              }
+            } else {
+              setLoadingText('');
+              if (!showWelcomeRef.current) {
+                setCurtainStandby(false);
+                setShowSongsGuide(true);
+              }
+            }
           } else {
             setLoadingText('');
+            if (autoLoadFirst && !showWelcomeRef.current) {
+              setCurtainStandby(false);
+              setShowSongsGuide(true);
+            }
           }
           return;
         }
@@ -456,11 +589,11 @@ export function App() {
 
         let firstToLoad: LibrarySongItem | undefined;
         if (autoLoadFirst && discovered.length > 0) {
-          const savedSongId = loadSavedLastSongId();
-          firstToLoad =
-            (savedSongId ? discovered.find((d) => d.id === savedSongId) : undefined) ||
-            discovered[0];
-          await selectLibrarySong(firstToLoad);
+          const recentId = loadSavedHistoryIds()[0] || loadSavedLastSongId();
+          firstToLoad = recentId ? discovered.find((d) => d.id === recentId) : undefined;
+          if (firstToLoad) {
+            await selectLibrarySong(firstToLoad, false);
+          }
         }
 
         for (const item of discovered) {
@@ -485,7 +618,7 @@ export function App() {
         setIsScanningLibrary(false);
       }
     },
-    [selectLibrarySong, updateSongItemMeta]
+    [prunePlayHistory, selectLibrarySong, updateSongItemMeta]
   );
 
   const handleCreateCloudFolder = useCallback(async (name: string, parentPath: string) => {
@@ -546,20 +679,26 @@ export function App() {
     setLibraryFolders((prev) =>
       prev.filter((f) => f.path !== folder.path && !f.path.startsWith(prefixSlash))
     );
-    setLibrarySongs((prev) =>
-      prev.filter(
+    setLibrarySongs((prev) => {
+      const remaining = prev.filter(
         (s) =>
           (s.folderPath || '') !== folder.path &&
           !(s.folderPath || '').startsWith(prefixSlash)
-      )
-    );
-  }, []);
+      );
+      prunePlayHistory(new Set(remaining.map((s) => s.id)));
+      return remaining;
+    });
+  }, [prunePlayHistory]);
 
   const handleDeleteCloudSong = useCallback(
     async (target: LibrarySongItem) => {
       setLibraryError(null);
       await deleteSupabaseMidiFile(target);
-      setLibrarySongs((prev) => prev.filter((s) => s.id !== target.id));
+      setLibrarySongs((prev) => {
+        const remaining = prev.filter((s) => s.id !== target.id);
+        prunePlayHistory(new Set(remaining.map((s) => s.id)));
+        return remaining;
+      });
       const fp = target.folderPath || '';
       if (fp) {
         setLibraryFolders((prev) =>
@@ -574,7 +713,7 @@ export function App() {
         setSelectedSongId('');
       }
     },
-    [selectedSongId]
+    [prunePlayHistory, selectedSongId]
   );
 
   // Auto-discover MIDI folder on mount & pre-populate cache
@@ -650,6 +789,11 @@ export function App() {
   const togglePlay = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine || !song) return;
+    if (curtainStandbyRef.current) {
+      startFromStandbyCurtain();
+      return;
+    }
+    cancelPendingAutoPlay();
     if (engine.getIsPlaying()) {
       engine.pause();
       setIsPlaying(false);
@@ -660,13 +804,14 @@ export function App() {
         recordPlayHistory(selectedSongId);
       }
     }
-  }, [song, selectedSongId, recordPlayHistory]);
+  }, [song, selectedSongId, recordPlayHistory, cancelPendingAutoPlay, startFromStandbyCurtain]);
 
   const handleStop = useCallback(() => {
+    cancelPendingAutoPlay();
     engineRef.current?.stop();
     rollRef.current?.clearParticles();
     setIsPlaying(false);
-  }, []);
+  }, [cancelPendingAutoPlay]);
 
   const wasPlayingBeforeScrubRef = useRef(false);
 
@@ -1007,6 +1152,9 @@ export function App() {
           type="button"
           className="brand-block brand-home-btn"
           onClick={() => {
+            cancelPendingAutoPlay();
+            setCurtainStandby(false);
+            setShowSongsGuide(false);
             setMobileMenuOpen(false);
             setShowWelcome(true);
           }}
@@ -1032,7 +1180,10 @@ export function App() {
             <button
               type="button"
               className="dropdown-trigger song-dropdown-btn"
-              onClick={() => setLibraryModalOpen(true)}
+              onClick={() => {
+                setShowSongsGuide(false);
+                setLibraryModalOpen(true);
+              }}
               title={t.openCloudLibraryTitle}
             >
               <Music size={14} className="trigger-icon" />
@@ -1061,7 +1212,10 @@ export function App() {
           <button
             type="button"
             className={`transport-btn mobile-menu-toggle ${mobileMenuOpen ? 'active-toggle' : ''}`}
-            onClick={() => setMobileMenuOpen((v) => !v)}
+            onClick={() => {
+              setShowSongsGuide(false);
+              setMobileMenuOpen((v) => !v);
+            }}
             aria-expanded={mobileMenuOpen}
             aria-label={t.songsBtn}
           >
@@ -1120,6 +1274,35 @@ export function App() {
           onImportClick={() => fileInputRef.current?.click()}
           onClose={() => setMobileMenuOpen(false)}
         />
+        {/* Onboarding Guide Bubble pointing to Songs button when no recent song exists */}
+        {guidePresence.mounted && (
+          <div
+            className={`songs-guide-bubble phase-${guidePresence.phase}`}
+            role="status"
+            onClick={() => {
+              setShowSongsGuide(false);
+              if (window.innerWidth <= 980) {
+                setMobileMenuOpen(true);
+              } else if (isSupabaseConfigured) {
+                setLibraryModalOpen(true);
+              }
+            }}
+          >
+            <span className="songs-guide-arrow" aria-hidden="true" />
+            <span className="songs-guide-text">{t.songsGuideBubble}</span>
+            <button
+              type="button"
+              className="songs-guide-close"
+              aria-label={t.cancelBtn}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowSongsGuide(false);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
       </header>
 
       {/* Main Content Grid: Vertical Bauhaus Poster Stage + Studio Drawer */}
@@ -1167,7 +1350,10 @@ export function App() {
                 accentMode={accentMode}
                 autoFocusEnabled={autoFocusEnabled}
                 openingSeq={openingSeq}
+                curtainStandby={curtainStandby}
+                curtainTapHint={t.curtainTapToPlay}
                 songTitle={song?.title}
+                onCurtainClick={startFromStandbyCurtain}
                 onSelectCharacter={handleSelectStageCharacter}
               />
             </div>

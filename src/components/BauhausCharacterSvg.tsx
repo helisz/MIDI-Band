@@ -63,7 +63,7 @@ export const BauhausHeadSvg: React.FC<{
   eyeStyle: EyeStyle;
   accessory: AccessoryType;
   accentColor: string;
-}> = ({ species, coat, eyeStyle, accessory, accentColor }) => {
+}> = React.memo(({ species, coat, eyeStyle, accessory, accentColor }) => {
   const uid = useId().replace(/:/g, '');
   const headClipId = `head-clip-${uid}`;
   const c = COAT_STYLES[coat];
@@ -545,9 +545,9 @@ export const BauhausHeadSvg: React.FC<{
       )}
     </g>
   );
-};
+});
 
-export const BauhausCharacterSvg: React.FC<BauhausCharacterSvgProps> = ({
+export const BauhausCharacterSvg: React.FC<BauhausCharacterSvgProps> = React.memo(({
   character,
   slot,
   isSelected,
@@ -1477,7 +1477,7 @@ export const BauhausCharacterSvg: React.FC<BauhausCharacterSvgProps> = ({
               fill="#FAF6EE"
               fontSize="11"
               fontWeight="700"
-              fontFamily="Space Mono, monospace"
+              fontFamily="IBM Plex Mono, monospace"
             >
               MEOW!
             </text>
@@ -1495,7 +1495,7 @@ export const BauhausCharacterSvg: React.FC<BauhausCharacterSvgProps> = ({
           fill={accentColor}
           fontSize="17"
           fontWeight="800"
-          fontFamily="Space Mono, monospace"
+          fontFamily="Jost, IBM Plex Mono, sans-serif"
           letterSpacing="-0.02em"
         >
           C4
@@ -1503,4 +1503,4 @@ export const BauhausCharacterSvg: React.FC<BauhausCharacterSvgProps> = ({
       </g>
     </g>
   );
-};
+});

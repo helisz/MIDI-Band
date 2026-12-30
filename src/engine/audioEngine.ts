@@ -15,6 +15,8 @@ import { getMusicalPosition } from './midiParser';
 interface TrackSynthRig {
   preset: SynthPreset;
   soundbank: SoundbankStyle;
+  denseMode: boolean;
+  polyLimit: number;
   channel: Tone.Channel;
   extraNodes?: Tone.ToneAudioNode[];
   poly?: Tone.PolySynth;
@@ -37,7 +39,11 @@ export class MidiAudioEngine {
   private song: ParsedSong | null = null;
   private tracks: TrackConfig[] = [];
   private trackMap: Map<string, TrackConfig> = new Map();
+  private trackIndexMap: Map<string, number> = new Map();
   private rigs: Map<string, TrackSynthRig> = new Map();
+  private ensembleBusGain: Tone.Gain | null = null;
+  private masterHighpass: Tone.Filter | null = null;
+  private masterCompressor: Tone.Compressor | null = null;
   private masterGain: Tone.Gain | null = null;
   private masterLimiter: Tone.Limiter | null = null;
 
@@ -52,8 +58,13 @@ export class MidiAudioEngine {
 
   private schedulerTimer: number | null = null;
   private nextNoteIndex = 0;
-  private readonly lookaheadSec = 0.14;
+  private readonly lookaheadSec = 0.16;
   private readonly scheduleIntervalMs = 25;
+  private recentNoteTriggers: Map<string, number> = new Map();
+
+  // Cached paused snapshot to avoid per-frame allocations & binary search when idle
+  private cachedPausedSnapshot: PlaybackSnapshot | null = null;
+  private cachedPausedKey = '';
 
   // Persistent trigger memories for smooth decay animations
   private charTriggerMemory: Map<
@@ -74,19 +85,70 @@ export class MidiAudioEngine {
   }
 
   public async ensureAudioReady(): Promise<void> {
+    if (!this.isInitialized) {
+      try {
+        // Use 'balanced' buffer latency instead of 'interactive' to prevent audio-thread underrun crackles on 8-16 track ensembles
+        if (Tone.getContext().rawContext.state === 'suspended') {
+          Tone.setContext(new Tone.Context({ latencyHint: 'balanced', lookAhead: 0.06 }));
+        }
+      } catch {
+        // Keep existing context if swapping is unsupported
+      }
+    }
     await Tone.start();
     const ctx = Tone.getContext();
     if (ctx.state !== 'running') {
       await ctx.resume();
     }
     if (!this.isInitialized) {
-      this.masterLimiter = new Tone.Limiter(-2).toDestination();
+      // Studio mix bus: Ensemble Headroom Gain -> 32Hz HPF -> Soft-Knee Bus Compressor -> Master Volume -> Brickwall Safety Limiter
+      this.masterLimiter = new Tone.Limiter(-1.5).toDestination();
       this.masterGain = new Tone.Gain(this.masterVolume).connect(this.masterLimiter);
+      this.masterCompressor = new Tone.Compressor({
+        threshold: -14,
+        ratio: 3.8,
+        attack: 0.015,
+        release: 0.18,
+        knee: 14,
+      }).connect(this.masterGain);
+      this.masterHighpass = new Tone.Filter(32, 'highpass').connect(this.masterCompressor);
+      this.ensembleBusGain = new Tone.Gain(this.computeEnsembleGain()).connect(this.masterHighpass);
+
       this.isInitialized = true;
       if (this.tracks.length > 0) {
         this.rebuildRigs();
       }
     }
+  }
+
+  private getAudibleTrackCount(): number {
+    if (this.tracks.length === 0) return 1;
+    let count = 0;
+    for (const t of this.tracks) {
+      if (this.isTrackAudible(t)) count++;
+    }
+    return Math.max(1, count);
+  }
+
+  private computeEnsembleGain(): number {
+    const n = this.getAudibleTrackCount();
+    // Auto-headroom scaling (~1 / N^0.56): 1 track -> 1.0, 4 -> 0.46, 8 -> 0.31, 12 -> 0.25, 16 -> 0.21
+    // Combined with the soft-knee bus compressor, keeps big ensembles loud, punchy, and distortion-free.
+    return Math.max(0.18, Math.min(1.0, 1 / Math.pow(n, 0.56)));
+  }
+
+  private updateEnsembleHeadroom() {
+    if (this.ensembleBusGain) {
+      this.ensembleBusGain.gain.rampTo(this.computeEnsembleGain(), 0.08);
+    }
+  }
+
+  private getPolyphonyLimit(baseMax: number): number {
+    const n = this.tracks.length;
+    if (n >= 13) return Math.min(baseMax, 5);
+    if (n >= 9) return Math.min(baseMax, 6);
+    if (n >= 6) return Math.min(baseMax, 8);
+    return Math.min(baseMax, 12);
   }
 
   public loadSong(song: ParsedSong, tracks: TrackConfig[]) {
@@ -95,17 +157,23 @@ export class MidiAudioEngine {
     this.pausedTime = 0;
     this.nextNoteIndex = 0;
     this.charTriggerMemory.clear();
+    this.recentNoteTriggers.clear();
+    this.cachedPausedSnapshot = null;
     this.setTracks(tracks);
   }
 
   public setTracks(tracks: TrackConfig[]) {
     this.tracks = tracks;
+    this.cachedPausedSnapshot = null;
     this.trackMap.clear();
-    for (const t of tracks) {
+    this.trackIndexMap.clear();
+    tracks.forEach((t, idx) => {
       this.trackMap.set(t.id, t);
-    }
+      this.trackIndexMap.set(t.id, idx);
+    });
     if (this.isInitialized) {
       this.syncRigs();
+      this.updateEnsembleHeadroom();
     }
   }
 
@@ -204,6 +272,7 @@ export class MidiAudioEngine {
       window.clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
     }
+    this.recentNoteTriggers.clear();
     this.releaseAllVoices();
   }
 
@@ -212,6 +281,7 @@ export class MidiAudioEngine {
     this.pausedTime = 0;
     this.nextNoteIndex = 0;
     this.charTriggerMemory.clear();
+    this.recentNoteTriggers.clear();
   }
 
   public seek(seconds: number): void {
@@ -221,6 +291,7 @@ export class MidiAudioEngine {
     this.pausedTime = target;
     this.nextNoteIndex = this.findFirstNoteIndexAtOrAfter(target);
     this.charTriggerMemory.clear();
+    this.recentNoteTriggers.clear();
     if (this.isPlaying) {
       this.startAudioTime = this.getAudioContextTime() - target / this.playbackRate;
       this.scheduleBatch();
@@ -230,8 +301,14 @@ export class MidiAudioEngine {
   public dispose(): void {
     this.pause();
     this.disposeRigs();
+    this.ensembleBusGain?.dispose();
+    this.masterHighpass?.dispose();
+    this.masterCompressor?.dispose();
     this.masterGain?.dispose();
     this.masterLimiter?.dispose();
+    this.ensembleBusGain = null;
+    this.masterHighpass = null;
+    this.masterCompressor = null;
     this.masterGain = null;
     this.masterLimiter = null;
     this.isInitialized = false;
@@ -271,6 +348,7 @@ export class MidiAudioEngine {
         this.startAudioTime = nowAudio - wrapped / this.playbackRate;
         this.nextNoteIndex = this.findFirstNoteIndexAtOrAfter(wrapped);
         this.charTriggerMemory.clear();
+        this.recentNoteTriggers.clear();
       } else {
         this.pause();
         this.pausedTime = this.song.duration;
@@ -281,6 +359,14 @@ export class MidiAudioEngine {
 
     const windowEndSongTime = currentSongTime + this.lookaheadSec * this.playbackRate;
     const notes = this.song.notes;
+    const audibleCount = this.getAudibleTrackCount();
+
+    // Periodically prune old dedup entries so the map stays tiny
+    if (this.recentNoteTriggers.size > 256) {
+      for (const [k, ts] of this.recentNoteTriggers.entries()) {
+        if (nowAudio - ts > 0.2) this.recentNoteTriggers.delete(k);
+      }
+    }
 
     while (this.nextNoteIndex < notes.length) {
       const note = notes[this.nextNoteIndex];
@@ -296,12 +382,25 @@ export class MidiAudioEngine {
       const rig = this.rigs.get(note.trackId);
       if (!rig) continue;
 
+      // Subtle sub-3ms per-track phase decorrelation for large bands (prevents Beat-1 coherent peak stacking)
+      const trackIdx = this.trackIndexMap.get(note.trackId) ?? 0;
+      const phaseOffset = audibleCount >= 6 ? (trackIdx % 8) * 0.0004 : 0;
+
       const scheduleAt = Math.max(
-        nowAudio + 0.005,
-        this.startAudioTime + note.time / this.playbackRate
+        nowAudio + 0.008,
+        this.startAudioTime + note.time / this.playbackRate + phaseOffset
       );
-      const dur = Math.max(0.05, Math.min(3.5, note.duration / this.playbackRate));
-      const vel = Math.max(0.1, Math.min(1, note.velocity * 0.85));
+
+      // Deduplicate identical pitch re-triggers within 22ms on the same track (prevents voice pops & doubling)
+      const dedupKey = `${note.trackId}:${note.isDrum ? note.drumLane || note.midi : note.midi}`;
+      const prevTs = this.recentNoteTriggers.get(dedupKey);
+      if (prevTs !== undefined && Math.abs(scheduleAt - prevTs) < 0.022) {
+        continue;
+      }
+      this.recentNoteTriggers.set(dedupKey, scheduleAt);
+
+      const dur = Math.max(0.05, Math.min(3.0, note.duration / this.playbackRate));
+      const vel = Math.max(0.08, Math.min(0.95, note.velocity * 0.8));
 
       this.triggerNoteOnRig(rig, note, scheduleAt, dur, vel);
     }
@@ -318,24 +417,24 @@ export class MidiAudioEngine {
       if (rig.drumKit && note.isDrum) {
         const lane = note.drumLane || 'KK';
         if (lane === 'KK') {
-          rig.drumKit.kick.triggerAttackRelease('C1', '8n', time, velocity);
+          rig.drumKit.kick.triggerAttackRelease('C1', '8n', time, velocity * 0.85);
         } else if (lane === 'SN') {
-          rig.drumKit.snareNoise.triggerAttackRelease('16n', time, velocity * 0.65);
-          rig.drumKit.snareTone.triggerAttackRelease('D2', '16n', time, velocity * 0.5);
+          rig.drumKit.snareNoise.triggerAttackRelease('16n', time, velocity * 0.58);
+          rig.drumKit.snareTone.triggerAttackRelease('D2', '16n', time, velocity * 0.44);
         } else if (lane === 'TM') {
           const tomPitch = note.midi >= 47 ? 'G2' : note.midi >= 43 ? 'D2' : 'A1';
-          rig.drumKit.tom.triggerAttackRelease(tomPitch, '8n', time, velocity * 0.8);
+          rig.drumKit.tom.triggerAttackRelease(tomPitch, '8n', time, velocity * 0.7);
         } else if (lane === 'HH') {
-          rig.drumKit.hihat.triggerAttackRelease('32n', time, velocity * 0.35);
+          rig.drumKit.hihat.triggerAttackRelease('32n', time, velocity * 0.3);
         } else {
-          rig.drumKit.cymbal.triggerAttackRelease('4n', time, velocity * 0.32);
+          rig.drumKit.cymbal.triggerAttackRelease('4n', time, velocity * 0.28);
         }
         return;
       }
 
       if (rig.poly) {
         const freq = Tone.Frequency(note.midi, 'midi').toFrequency();
-        rig.poly.triggerAttackRelease(freq, duration, time, velocity * 0.65);
+        rig.poly.triggerAttackRelease(freq, duration, time, velocity * 0.58);
       }
     } catch {
       // Safeguard against overlapping voice scheduling edge cases in Web Audio
@@ -368,9 +467,18 @@ export class MidiAudioEngine {
       }
     }
 
+    const denseMode = this.tracks.length >= 7;
+    const targetPolyLimit = this.getPolyphonyLimit(12);
+
     for (const track of this.tracks) {
       const existing = this.rigs.get(track.id);
-      if (!existing || existing.preset !== track.synthPreset || existing.soundbank !== this.soundbank) {
+      if (
+        !existing ||
+        existing.preset !== track.synthPreset ||
+        existing.soundbank !== this.soundbank ||
+        existing.denseMode !== denseMode ||
+        existing.polyLimit !== targetPolyLimit
+      ) {
         if (existing) this.disposeSingleRig(existing);
         this.rigs.set(track.id, this.createRigForTrack(track));
       } else {
@@ -382,11 +490,13 @@ export class MidiAudioEngine {
   }
 
   private createRigForTrack(track: TrackConfig): TrackSynthRig {
-    const dest = this.masterGain || Tone.getDestination();
+    const dest = this.ensembleBusGain || this.masterGain || Tone.getDestination();
     const db = track.volume <= 0.001 ? -Infinity : Tone.gainToDb(track.volume);
     const channel = new Tone.Channel({ volume: db, pan: track.pan }).connect(dest);
     const extraNodes: Tone.ToneAudioNode[] = [];
     const sb = this.soundbank;
+    const denseMode = this.tracks.length >= 7;
+    const polyLimit = this.getPolyphonyLimit(12);
 
     if (track.synthPreset === 'drums') {
       const isChip = sb === 'chiptune';
@@ -399,8 +509,8 @@ export class MidiAudioEngine {
         octaves: isSynth ? 7 : isBox ? 3 : 5.5,
         oscillator: { type: isChip ? 'square' : 'sine' },
         envelope: {
-          attack: 0.002,
-          decay: isSynth ? 0.36 : isLofi ? 0.18 : 0.24,
+          attack: 0.003,
+          decay: isSynth ? 0.34 : isLofi ? 0.18 : 0.22,
           sustain: 0.01,
           release: 0.12,
         },
@@ -415,7 +525,7 @@ export class MidiAudioEngine {
       const snareNoise = new Tone.NoiseSynth({
         noise: { type: isLofi ? 'pink' : 'white' },
         envelope: {
-          attack: 0.001,
+          attack: 0.002,
           decay: isChip ? 0.09 : isLofi ? 0.09 : 0.13,
           sustain: 0,
         },
@@ -425,33 +535,35 @@ export class MidiAudioEngine {
         pitchDecay: 0.02,
         octaves: isBox ? 1.5 : 2,
         oscillator: { type: isChip ? 'triangle' : 'sine' },
-        envelope: { attack: 0.001, decay: 0.085, sustain: 0, release: 0.04 },
+        envelope: { attack: 0.002, decay: 0.085, sustain: 0, release: 0.05 },
       }).connect(channel);
 
       const tom = new Tone.MembraneSynth({
         pitchDecay: 0.05,
         octaves: 3,
         oscillator: { type: isChip ? 'triangle' : 'sine' },
-        envelope: { attack: 0.002, decay: isBox ? 0.12 : 0.2, sustain: 0.01, release: 0.1 },
+        envelope: { attack: 0.003, decay: isBox ? 0.12 : 0.2, sustain: 0.01, release: 0.1 },
       }).connect(channel);
 
       const hhFilter = new Tone.Filter(isLofi ? 5200 : 7200, 'highpass').connect(channel);
       extraNodes.push(hhFilter);
       const hihat = new Tone.NoiseSynth({
         noise: { type: 'white' },
-        envelope: { attack: 0.001, decay: isChip ? 0.03 : 0.045, sustain: 0 },
+        envelope: { attack: 0.002, decay: isChip ? 0.03 : 0.045, sustain: 0 },
       }).connect(hhFilter);
 
       const cyFilter = new Tone.Filter(isLofi ? 3600 : 4800, 'bandpass').connect(channel);
       extraNodes.push(cyFilter);
       const cymbal = new Tone.NoiseSynth({
         noise: { type: isChip ? 'white' : 'pink' },
-        envelope: { attack: 0.005, decay: isLofi ? 0.3 : 0.45, sustain: 0 },
+        envelope: { attack: 0.006, decay: isLofi ? 0.28 : 0.42, sustain: 0 },
       }).connect(cyFilter);
 
       return {
         preset: 'drums',
         soundbank: sb,
+        denseMode,
+        polyLimit,
         channel,
         extraNodes,
         drumKit: { kick, snareNoise, snareTone, tom, hihat, cymbal },
@@ -463,225 +575,257 @@ export class MidiAudioEngine {
 
     if (sb === 'chiptune') {
       poly = new Tone.PolySynth(Tone.Synth, {
-        oscillator: { type: isBassTrack ? 'triangle' : 'square' },
+        oscillator: { type: isBassTrack ? 'triangle' : 'square4' },
         envelope: {
-          attack: 0.003,
+          attack: 0.008,
           decay: 0.18,
-          sustain: isBassTrack ? 0.55 : 0.32,
+          sustain: isBassTrack ? 0.52 : 0.3,
           release: 0.08,
         },
       });
-      const lp = new Tone.Filter(isBassTrack ? 1200 : 3800, 'lowpass').connect(channel);
+      const lp = new Tone.Filter(isBassTrack ? 1200 : 3400, 'lowpass').connect(channel);
       extraNodes.push(lp);
       poly.connect(lp);
-      poly.maxPolyphony = 12;
-      return { preset: track.synthPreset, soundbank: sb, channel, extraNodes, poly };
+      poly.maxPolyphony = polyLimit;
+      return { preset: track.synthPreset, soundbank: sb, denseMode, polyLimit, channel, extraNodes, poly };
     }
 
     if (sb === 'lofi-jazz') {
-      poly = isBassTrack
+      poly = isBassTrack || denseMode
         ? new Tone.PolySynth(Tone.Synth, {
-            oscillator: { type: 'sine' },
-            envelope: { attack: 0.012, decay: 0.28, sustain: 0.42, release: 0.22 },
+            oscillator: { type: isBassTrack ? 'sine' : 'triangle4' },
+            envelope: { attack: 0.014, decay: 0.32, sustain: 0.36, release: 0.24 },
           })
         : new Tone.PolySynth(Tone.FMSynth, {
             harmonicity: 1.5,
             modulationIndex: 1.4,
             oscillator: { type: 'sine' },
             modulation: { type: 'sine' },
-            envelope: { attack: 0.015, decay: 0.5, sustain: 0.3, release: 0.45 },
+            envelope: { attack: 0.015, decay: 0.48, sustain: 0.28, release: 0.36 },
           });
       const warmLp = new Tone.Filter(isBassTrack ? 650 : 1450, 'lowpass').connect(channel);
       extraNodes.push(warmLp);
       poly.connect(warmLp);
-      poly.maxPolyphony = 12;
-      return { preset: track.synthPreset, soundbank: sb, channel, extraNodes, poly };
+      poly.maxPolyphony = polyLimit;
+      return { preset: track.synthPreset, soundbank: sb, denseMode, polyLimit, channel, extraNodes, poly };
     }
 
     if (sb === 'synthwave') {
       poly = new Tone.PolySynth(Tone.Synth, {
         oscillator: isBassTrack
-          ? { type: 'sawtooth' }
-          : { type: 'fatsawtooth', count: 3, spread: 24 },
+          ? { type: 'sawtooth6' }
+          : denseMode
+          ? { type: 'sawtooth8' }
+          : { type: 'fatsawtooth', count: 2, spread: 20 },
         envelope: {
-          attack: isBassTrack ? 0.006 : 0.025,
+          attack: isBassTrack ? 0.01 : 0.025,
           decay: 0.26,
-          sustain: 0.56,
-          release: 0.32,
+          sustain: 0.52,
+          release: 0.26,
         },
       });
       const synthLp = new Tone.Filter({
-        frequency: isBassTrack ? 720 : 2400,
+        frequency: isBassTrack ? 720 : 2200,
         type: 'lowpass',
-        Q: 2.2,
+        Q: 1.6,
       }).connect(channel);
       extraNodes.push(synthLp);
       poly.connect(synthLp);
-      poly.maxPolyphony = 10;
-      return { preset: track.synthPreset, soundbank: sb, channel, extraNodes, poly };
+      poly.maxPolyphony = polyLimit;
+      return { preset: track.synthPreset, soundbank: sb, denseMode, polyLimit, channel, extraNodes, poly };
     }
 
     if (sb === 'music-box') {
-      poly = new Tone.PolySynth(Tone.FMSynth, {
-        harmonicity: isBassTrack ? 2 : 5,
-        modulationIndex: isBassTrack ? 1.1 : 2.6,
-        oscillator: { type: 'sine' },
-        modulation: { type: 'sine' },
-        envelope: {
-          attack: 0.002,
-          decay: isBassTrack ? 0.45 : 0.68,
-          sustain: 0.04,
-          release: 0.72,
-        },
-      }).connect(channel);
-      poly.maxPolyphony = 14;
-      return { preset: track.synthPreset, soundbank: sb, channel, extraNodes, poly };
+      poly = denseMode
+        ? new Tone.PolySynth(Tone.Synth, {
+            oscillator: { type: 'sine4' },
+            envelope: { attack: 0.008, decay: 0.45, sustain: 0.04, release: 0.42 },
+          }).connect(channel)
+        : new Tone.PolySynth(Tone.FMSynth, {
+            harmonicity: isBassTrack ? 2 : 5,
+            modulationIndex: isBassTrack ? 1.1 : 2.2,
+            oscillator: { type: 'sine' },
+            modulation: { type: 'sine' },
+            envelope: {
+              attack: 0.008,
+              decay: isBassTrack ? 0.42 : 0.6,
+              sustain: 0.04,
+              release: 0.5,
+            },
+          }).connect(channel);
+      poly.maxPolyphony = polyLimit;
+      return { preset: track.synthPreset, soundbank: sb, denseMode, polyLimit, channel, extraNodes, poly };
     }
 
     if (sb === 'chamber') {
       poly = new Tone.PolySynth(Tone.Synth, {
         oscillator: isBassTrack
           ? { type: 'triangle4' }
-          : { type: 'fatsawtooth', count: 2, spread: 16 },
+          : denseMode
+          ? { type: 'sawtooth6' }
+          : { type: 'fatsawtooth', count: 2, spread: 14 },
         envelope: {
-          attack: isBassTrack ? 0.04 : 0.11,
+          attack: isBassTrack ? 0.04 : 0.1,
           decay: 0.3,
-          sustain: 0.68,
-          release: 0.42,
+          sustain: 0.62,
+          release: 0.34,
         },
       });
-      const chamberLp = new Tone.Filter(isBassTrack ? 900 : 1550, 'lowpass').connect(channel);
+      const chamberLp = new Tone.Filter(isBassTrack ? 900 : 1500, 'lowpass').connect(channel);
       extraNodes.push(chamberLp);
       poly.connect(chamberLp);
-      poly.maxPolyphony = 12;
-      return { preset: track.synthPreset, soundbank: sb, channel, extraNodes, poly };
+      poly.maxPolyphony = polyLimit;
+      return { preset: track.synthPreset, soundbank: sb, denseMode, polyLimit, channel, extraNodes, poly };
     }
 
-    // Default: 'auto-band' per-track instrument presets
+    // Default: 'auto-band' per-track instrument presets (automatically switches to single-oscillator band-limited waves on 7+ track orchestras to eliminate CPU underruns & phase clipping)
     switch (track.synthPreset) {
       case 'bass':
         poly = new Tone.PolySynth(Tone.Synth, {
-          oscillator: { type: 'triangle8' },
-          envelope: { attack: 0.008, decay: 0.22, sustain: 0.45, release: 0.18 },
+          oscillator: { type: 'triangle6' },
+          envelope: { attack: 0.01, decay: 0.22, sustain: 0.44, release: 0.16 },
         }).connect(channel);
-        poly.maxPolyphony = 6;
+        poly.maxPolyphony = Math.min(polyLimit, 5);
         break;
       case 'brass':
         poly = new Tone.PolySynth(Tone.Synth, {
-          oscillator: { type: 'fatsawtooth', count: 2, spread: 14 },
-          envelope: { attack: 0.035, decay: 0.18, sustain: 0.62, release: 0.18 },
+          oscillator: denseMode
+            ? { type: 'sawtooth6' }
+            : { type: 'fatsawtooth', count: 2, spread: 12 },
+          envelope: { attack: 0.035, decay: 0.18, sustain: 0.58, release: 0.18 },
         });
         {
-          const lp = new Tone.Filter(2100, 'lowpass').connect(channel);
+          const lp = new Tone.Filter(2000, 'lowpass').connect(channel);
           extraNodes.push(lp);
           poly.connect(lp);
         }
-        poly.maxPolyphony = 10;
+        poly.maxPolyphony = polyLimit;
         break;
       case 'epiano':
-        poly = new Tone.PolySynth(Tone.FMSynth, {
-          harmonicity: 2,
-          modulationIndex: 2.2,
-          oscillator: { type: 'sine' },
-          modulation: { type: 'triangle' },
-          envelope: { attack: 0.005, decay: 0.45, sustain: 0.25, release: 0.4 },
-          modulationEnvelope: { attack: 0.005, decay: 0.25, sustain: 0.1, release: 0.2 },
-        }).connect(channel);
-        poly.maxPolyphony = 14;
+        poly = denseMode
+          ? new Tone.PolySynth(Tone.Synth, {
+              oscillator: { type: 'sine4' },
+              envelope: { attack: 0.009, decay: 0.42, sustain: 0.24, release: 0.3 },
+            }).connect(channel)
+          : new Tone.PolySynth(Tone.FMSynth, {
+              harmonicity: 2,
+              modulationIndex: 2.0,
+              oscillator: { type: 'sine' },
+              modulation: { type: 'triangle' },
+              envelope: { attack: 0.008, decay: 0.44, sustain: 0.24, release: 0.34 },
+              modulationEnvelope: { attack: 0.008, decay: 0.24, sustain: 0.1, release: 0.2 },
+            }).connect(channel);
+        poly.maxPolyphony = polyLimit;
         break;
       case 'vibraphone':
-        poly = new Tone.PolySynth(Tone.FMSynth, {
-          harmonicity: 4,
-          modulationIndex: 1.4,
-          oscillator: { type: 'sine' },
-          modulation: { type: 'sine' },
-          envelope: { attack: 0.004, decay: 0.65, sustain: 0.15, release: 0.75 },
-        }).connect(channel);
-        poly.maxPolyphony = 12;
+        poly = denseMode
+          ? new Tone.PolySynth(Tone.Synth, {
+              oscillator: { type: 'sine3' },
+              envelope: { attack: 0.008, decay: 0.55, sustain: 0.14, release: 0.45 },
+            }).connect(channel)
+          : new Tone.PolySynth(Tone.FMSynth, {
+              harmonicity: 4,
+              modulationIndex: 1.3,
+              oscillator: { type: 'sine' },
+              modulation: { type: 'sine' },
+              envelope: { attack: 0.008, decay: 0.6, sustain: 0.14, release: 0.55 },
+            }).connect(channel);
+        poly.maxPolyphony = polyLimit;
         break;
       case 'guitar':
         poly = new Tone.PolySynth(Tone.Synth, {
-          oscillator: { type: 'triangle' },
-          envelope: { attack: 0.004, decay: 0.28, sustain: 0.12, release: 0.22 },
+          oscillator: { type: 'triangle4' },
+          envelope: { attack: 0.008, decay: 0.28, sustain: 0.12, release: 0.2 },
         }).connect(channel);
-        poly.maxPolyphony = 10;
+        poly.maxPolyphony = polyLimit;
         break;
       case 'strings':
         poly = new Tone.PolySynth(Tone.Synth, {
-          oscillator: { type: 'fatsawtooth', count: 2, spread: 22 },
-          envelope: { attack: 0.14, decay: 0.3, sustain: 0.65, release: 0.45 },
+          oscillator: denseMode
+            ? { type: 'sawtooth6' }
+            : { type: 'fatsawtooth', count: 2, spread: 18 },
+          envelope: { attack: 0.12, decay: 0.28, sustain: 0.6, release: 0.34 },
         });
         {
-          const lp = new Tone.Filter(1600, 'lowpass').connect(channel);
+          const lp = new Tone.Filter(1550, 'lowpass').connect(channel);
           extraNodes.push(lp);
           poly.connect(lp);
         }
-        poly.maxPolyphony = 12;
+        poly.maxPolyphony = polyLimit;
         break;
       case 'organ':
         poly = new Tone.PolySynth(Tone.Synth, {
           oscillator: { type: 'sine4' },
-          envelope: { attack: 0.015, decay: 0.1, sustain: 0.75, release: 0.12 },
+          envelope: { attack: 0.015, decay: 0.1, sustain: 0.68, release: 0.12 },
         }).connect(channel);
-        poly.maxPolyphony = 12;
+        poly.maxPolyphony = polyLimit;
         break;
       case 'woodwind':
         poly = new Tone.PolySynth(Tone.Synth, {
           oscillator: { type: 'sine2' },
-          envelope: { attack: 0.045, decay: 0.18, sustain: 0.68, release: 0.22 },
+          envelope: { attack: 0.04, decay: 0.18, sustain: 0.62, release: 0.2 },
         });
         {
-          const lp = new Tone.Filter(2600, 'lowpass').connect(channel);
+          const lp = new Tone.Filter(2400, 'lowpass').connect(channel);
           extraNodes.push(lp);
           poly.connect(lp);
         }
-        poly.maxPolyphony = 10;
+        poly.maxPolyphony = polyLimit;
         break;
       case 'synth':
         poly = new Tone.PolySynth(Tone.Synth, {
-          oscillator: { type: 'fatsawtooth', count: 3, spread: 20 },
-          envelope: { attack: 0.018, decay: 0.24, sustain: 0.55, release: 0.28 },
+          oscillator: denseMode
+            ? { type: 'sawtooth8' }
+            : { type: 'fatsawtooth', count: 2, spread: 16 },
+          envelope: { attack: 0.018, decay: 0.24, sustain: 0.52, release: 0.24 },
         });
         {
-          const lp = new Tone.Filter({ frequency: 2300, type: 'lowpass', Q: 1.8 }).connect(channel);
+          const lp = new Tone.Filter({ frequency: 2100, type: 'lowpass', Q: 1.4 }).connect(channel);
           extraNodes.push(lp);
           poly.connect(lp);
         }
-        poly.maxPolyphony = 12;
+        poly.maxPolyphony = polyLimit;
         break;
       case 'harp':
-        poly = new Tone.PolySynth(Tone.FMSynth, {
-          harmonicity: 3,
-          modulationIndex: 1.2,
-          oscillator: { type: 'triangle' },
-          modulation: { type: 'sine' },
-          envelope: { attack: 0.003, decay: 0.6, sustain: 0.08, release: 0.75 },
-        }).connect(channel);
-        poly.maxPolyphony = 14;
+        poly = denseMode
+          ? new Tone.PolySynth(Tone.Synth, {
+              oscillator: { type: 'triangle4' },
+              envelope: { attack: 0.008, decay: 0.5, sustain: 0.08, release: 0.45 },
+            }).connect(channel)
+          : new Tone.PolySynth(Tone.FMSynth, {
+              harmonicity: 3,
+              modulationIndex: 1.1,
+              oscillator: { type: 'triangle' },
+              modulation: { type: 'sine' },
+              envelope: { attack: 0.008, decay: 0.55, sustain: 0.08, release: 0.52 },
+            }).connect(channel);
+        poly.maxPolyphony = polyLimit;
         break;
       case 'vocal':
         poly = new Tone.PolySynth(Tone.Synth, {
-          oscillator: { type: 'fatsine', count: 3, spread: 16 },
-          envelope: { attack: 0.09, decay: 0.25, sustain: 0.7, release: 0.36 },
+          oscillator: denseMode
+            ? { type: 'sine3' }
+            : { type: 'fatsine', count: 2, spread: 14 },
+          envelope: { attack: 0.085, decay: 0.24, sustain: 0.64, release: 0.3 },
         });
         {
-          const bp = new Tone.Filter({ frequency: 1350, type: 'lowpass', Q: 1.2 }).connect(channel);
+          const bp = new Tone.Filter({ frequency: 1350, type: 'lowpass', Q: 1.1 }).connect(channel);
           extraNodes.push(bp);
           poly.connect(bp);
         }
-        poly.maxPolyphony = 12;
+        poly.maxPolyphony = polyLimit;
         break;
       case 'piano':
       default:
         poly = new Tone.PolySynth(Tone.Synth, {
           oscillator: { type: 'triangle4' },
-          envelope: { attack: 0.005, decay: 0.38, sustain: 0.22, release: 0.35 },
+          envelope: { attack: 0.008, decay: 0.36, sustain: 0.22, release: 0.28 },
         }).connect(channel);
-        poly.maxPolyphony = 16;
+        poly.maxPolyphony = polyLimit;
         break;
     }
 
-    return { preset: track.synthPreset, soundbank: sb, channel, extraNodes, poly };
+    return { preset: track.synthPreset, soundbank: sb, denseMode, polyLimit, channel, extraNodes, poly };
   }
 
   private disposeSingleRig(rig: TrackSynthRig) {
@@ -714,24 +858,34 @@ export class MidiAudioEngine {
    * per-character animation states using binary search over the sorted note array.
    */
   public getPlaybackSnapshot(characters: CharacterConfig[]): PlaybackSnapshot {
-    const emptySnapshot: PlaybackSnapshot = {
-      currentTime: 0,
-      duration: 1,
-      isPlaying: false,
-      bar: 1,
-      beat: 1,
-      beatPhase: 0,
-      totalBeats: 0,
-      bpm: 120,
-      effectiveBpm: 120 * this.playbackRate,
-      timeSig: [4, 4],
-      activeNotes: [],
-      activeMelodicMidis: new Set(),
-      activeDrumLanes: new Set(),
-      characterStates: {},
-    };
+    if (!this.song) {
+      return {
+        currentTime: 0,
+        duration: 1,
+        isPlaying: false,
+        bar: 1,
+        beat: 1,
+        beatPhase: 0,
+        totalBeats: 0,
+        bpm: 120,
+        effectiveBpm: 120 * this.playbackRate,
+        timeSig: [4, 4],
+        activeNotes: [],
+        activeMelodicMidis: new Set(),
+        activeDrumLanes: new Set(),
+        characterStates: {},
+      };
+    }
 
-    if (!this.song) return emptySnapshot;
+    if (!this.isPlaying) {
+      const cacheKey = `${this.song.id}:${this.pausedTime.toFixed(4)}:${this.playbackRate}:${characters.length}:${this.tracks.length}`;
+      if (this.cachedPausedSnapshot && this.cachedPausedKey === cacheKey) {
+        return this.cachedPausedSnapshot;
+      }
+      this.cachedPausedKey = cacheKey;
+    } else {
+      this.cachedPausedSnapshot = null;
+    }
 
     const currentTime = this.getCurrentTime();
     const pos = getMusicalPosition(this.song, currentTime);
@@ -846,7 +1000,7 @@ export class MidiAudioEngine {
       };
     }
 
-    return {
+    const snapshot: PlaybackSnapshot = {
       currentTime,
       duration: this.song.duration,
       isPlaying: this.isPlaying,
@@ -862,5 +1016,9 @@ export class MidiAudioEngine {
       activeDrumLanes,
       characterStates,
     };
+    if (!this.isPlaying) {
+      this.cachedPausedSnapshot = snapshot;
+    }
+    return snapshot;
   }
 }

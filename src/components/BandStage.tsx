@@ -25,6 +25,9 @@ interface BandStageProps {
   tracks: TrackConfig[];
   selectedCharacterId: string | null;
   accentMode: ThemeAccentMode;
+  autoFocusEnabled: boolean;
+  openingSeq: number;
+  songTitle?: string;
   onSelectCharacter: (id: string | null) => void;
 }
 
@@ -184,13 +187,369 @@ const AUDIENCE_MEMBERS: AudienceMember[] = [
 const CAT_SOUNDS = ['MEOW!', 'PRRR!', 'NYAA!', 'BAP!'];
 const DOG_SOUNDS = ['WOOF!', 'ARF!', 'BARK!', 'THUMP!'];
 
-export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
-  ({ characters, tracks, selectedCharacterId, accentMode, onSelectCharacter }, ref) => {
-    const wrapRef = useRef<HTMLDivElement | null>(null);
-    const svgRef = useRef<SVGSVGElement | null>(null);
-    const domMapRef = useRef<Map<string, CharacterDomRefs>>(new Map());
-    const audienceRefs = useRef<Array<SVGGElement | null>>([]);
-    const spotlightRefs = useRef<Array<SVGPolygonElement | null>>([]);
+const MIN_STAGE_ZOOM = 1;
+const MAX_PINCH_ZOOM = 5;
+const MAX_AUTO_FOCUS_ZOOM = 2.4;
+const FOCUS_ACTIVE_HOLD_SEC = 1.65;
+const FOCUS_COOLDOWN_MS = 1450;
+const FOCUS_OFFSCREEN_COOLDOWN_MS = 450;
+const FOCUS_DWELL_MS = 380;
+const FOCUS_OFFSCREEN_DWELL_MS = 180;
+const PINCH_SPRING_BACK_MS = 280;
+const OPENING_CAMERA_DELAY_MS = 90;
+const OPENING_CAMERA_DURATION_MS = 1220;
+const OPENING_START_ZOOM = 0.78;
+
+interface CameraPose {
+  cx: number;
+  cy: number;
+  zoom: number;
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+// Quintic smootherstep S-curve: zero velocity & zero acceleration at both ends (cinematic ease-in-out)
+function smootherstep(u: number): number {
+  const t = clamp(u, 0, 1);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+// Snappy cubic ease-out for temporary pinch spring-back
+function easeOutCubic(u: number): number {
+  const t = clamp(u, 0, 1);
+  return 1 - Math.pow(1 - t, 3);
+}
+
+// Fast attribute diffing cache — skips redundant SVG DOM mutations when values are unchanged
+const svgAttrCache = new WeakMap<Element, Record<string, string>>();
+function setAttr(el: Element | null | undefined, name: string, value: string): void {
+  if (!el) return;
+  let cache = svgAttrCache.get(el);
+  if (!cache) {
+    cache = Object.create(null) as Record<string, string>;
+    svgAttrCache.set(el, cache);
+  }
+  if (cache[name] !== value) {
+    cache[name] = value;
+    el.setAttribute(name, value);
+  }
+}
+
+// Partition the 46 audience members into 6 interleaved wave clusters (back/front/fore × A/B)
+// so crowd animation needs only 6 SVG transforms per frame instead of 46 (87% less DOM overhead!)
+interface AudienceWaveCluster {
+  key: string;
+  phase: number;
+  bounceAmp: number;
+  swayAmp: number;
+  members: Array<{ m: AudienceMember; origIdx: number }>;
+}
+
+const AUDIENCE_CLUSTERS: AudienceWaveCluster[] = (() => {
+  const specs: Array<{
+    key: string;
+    layer: AudienceMember['layer'];
+    parity: number;
+    phase: number;
+    bounceAmp: number;
+    swayAmp: number;
+  }> = [
+    { key: 'back-0', layer: 'back', parity: 0, phase: 0.08, bounceAmp: 6.2, swayAmp: 2.6 },
+    { key: 'back-1', layer: 'back', parity: 1, phase: 0.36, bounceAmp: 6.8, swayAmp: 3.0 },
+    { key: 'front-0', layer: 'front', parity: 0, phase: 0.16, bounceAmp: 9.2, swayAmp: 3.8 },
+    { key: 'front-1', layer: 'front', parity: 1, phase: 0.48, bounceAmp: 10.2, swayAmp: 4.2 },
+    { key: 'fore-0', layer: 'fore', parity: 0, phase: 0.24, bounceAmp: 10.4, swayAmp: 4.0 },
+    { key: 'fore-1', layer: 'fore', parity: 1, phase: 0.56, bounceAmp: 11.2, swayAmp: 4.5 },
+  ];
+  return specs.map((spec) => ({
+    key: spec.key,
+    phase: spec.phase,
+    bounceAmp: spec.bounceAmp,
+    swayAmp: spec.swayAmp,
+    members: AUDIENCE_MEMBERS.map((m, origIdx) => ({ m, origIdx })).filter(
+      ({ m, origIdx }) => m.layer === spec.layer && origIdx % 2 === spec.parity
+    ),
+  }));
+})();
+
+const BG_BAR_XS = [310, 425, 540, 655, 770];
+
+interface StageCurtainsProps {
+  phase: 'closed' | 'opening';
+  accentPrimary: string;
+  accentSecondary: string;
+  accentTertiary: string;
+  songTitle?: string;
+}
+
+/**
+ * Curved theater swag curtains (opens wider at the bottom, narrower at the top
+ * along a smooth cubic-Bezier arc, unmounting completely once open).
+ */
+const StageCurtains: React.FC<StageCurtainsProps> = React.memo(
+  ({ phase, accentPrimary, accentSecondary, accentTertiary, songTitle }) => {
+    const leftBodyRef = useRef<SVGPathElement | null>(null);
+    const leftTrimRef = useRef<SVGPathElement | null>(null);
+    const leftFold1Ref = useRef<SVGPathElement | null>(null);
+    const leftFold2Ref = useRef<SVGPathElement | null>(null);
+    const rightBodyRef = useRef<SVGPathElement | null>(null);
+    const rightTrimRef = useRef<SVGPathElement | null>(null);
+    const rightFold1Ref = useRef<SVGPathElement | null>(null);
+    const rightFold2Ref = useRef<SVGPathElement | null>(null);
+    const valanceRef = useRef<SVGGElement | null>(null);
+
+    const applyCurtainProgress = useCallback((pRaw: number) => {
+      const p = clamp(pRaw, 0, 1);
+      // Top edge lags behind (stays narrower longer); bottom edge sweeps open wide & fast
+      const topP = Math.pow(p, 1.72);
+      const botP = 1 - Math.pow(1 - p, 2.38);
+
+      const topX = 502 * (1 - topP) - 24 * topP;
+      const botX = 502 * (1 - botP) - 96 * botP;
+      const spread = Math.max(0, topX - botX);
+      const belly = Math.sin(p * Math.PI);
+
+      const c1x = topX - spread * 0.06;
+      const c1y = 175 + 24 * belly;
+      const c2x = botX + spread * 0.44;
+      const c2y = 355 + 18 * belly;
+
+      const leftBody = `M -40,0 L ${topX.toFixed(1)},0 C ${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${botX.toFixed(1)},500 L -40,500 Z`;
+      const leftTrim = `M ${(topX - 10).toFixed(1)},0 C ${(c1x - 10).toFixed(1)},${c1y.toFixed(1)} ${(c2x - 10).toFixed(1)},${c2y.toFixed(1)} ${(botX - 10).toFixed(1)},500`;
+      const leftF1 = `M ${(topX * 0.68).toFixed(1)},0 C ${(c1x * 0.68).toFixed(1)},${c1y.toFixed(1)} ${(c2x * 0.68).toFixed(1)},${c2y.toFixed(1)} ${(botX * 0.68).toFixed(1)},500`;
+      const leftF2 = `M ${(topX * 0.36).toFixed(1)},0 C ${(c1x * 0.36).toFixed(1)},${c1y.toFixed(1)} ${(c2x * 0.36).toFixed(1)},${c2y.toFixed(1)} ${(botX * 0.36).toFixed(1)},500`;
+
+      const rTopX = 1000 - topX;
+      const rBotX = 1000 - botX;
+      const rc1x = 1000 - c1x;
+      const rc2x = 1000 - c2x;
+
+      const rightBody = `M 1040,0 L ${rTopX.toFixed(1)},0 C ${rc1x.toFixed(1)},${c1y.toFixed(1)} ${rc2x.toFixed(1)},${c2y.toFixed(1)} ${rBotX.toFixed(1)},500 L 1040,500 Z`;
+      const rightTrim = `M ${(rTopX + 10).toFixed(1)},0 C ${(rc1x + 10).toFixed(1)},${c1y.toFixed(1)} ${(rc2x + 10).toFixed(1)},${c2y.toFixed(1)} ${(rBotX + 10).toFixed(1)},500`;
+      const rightF1 = `M ${(1000 - topX * 0.68).toFixed(1)},0 C ${(1000 - c1x * 0.68).toFixed(1)},${c1y.toFixed(1)} ${(1000 - c2x * 0.68).toFixed(1)},${c2y.toFixed(1)} ${(1000 - botX * 0.68).toFixed(1)},500`;
+      const rightF2 = `M ${(1000 - topX * 0.36).toFixed(1)},0 C ${(1000 - c1x * 0.36).toFixed(1)},${c1y.toFixed(1)} ${(1000 - c2x * 0.36).toFixed(1)},${c2y.toFixed(1)} ${(1000 - botX * 0.36).toFixed(1)},500`;
+
+      leftBodyRef.current?.setAttribute('d', leftBody);
+      leftTrimRef.current?.setAttribute('d', leftTrim);
+      leftFold1Ref.current?.setAttribute('d', leftF1);
+      leftFold2Ref.current?.setAttribute('d', leftF2);
+      rightBodyRef.current?.setAttribute('d', rightBody);
+      rightTrimRef.current?.setAttribute('d', rightTrim);
+      rightFold1Ref.current?.setAttribute('d', rightF1);
+      rightFold2Ref.current?.setAttribute('d', rightF2);
+
+      if (valanceRef.current) {
+        const valOp = p < 0.72 ? 1 : Math.max(0, 1 - (p - 0.72) / 0.28);
+        valanceRef.current.setAttribute('opacity', valOp.toFixed(3));
+      }
+    }, []);
+
+    useEffect(() => {
+      if (phase === 'closed') {
+        applyCurtainProgress(0);
+        return;
+      }
+
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (prefersReduced) {
+        applyCurtainProgress(1);
+        return;
+      }
+
+      const startMs = performance.now();
+      const durationMs = 960;
+      let rafId = 0;
+
+      const step = (now: number) => {
+        const raw = clamp((now - startMs) / durationMs, 0, 1);
+        // Smooth theatrical acceleration into wide sweep & gentle settle
+        const eased = smootherstep(raw);
+        applyCurtainProgress(eased);
+        if (raw < 1) {
+          rafId = window.requestAnimationFrame(step);
+        }
+      };
+      rafId = window.requestAnimationFrame(step);
+      return () => window.cancelAnimationFrame(rafId);
+    }, [phase, applyCurtainProgress]);
+
+    return (
+      <div className={`stage-curtains phase-${phase}`} aria-hidden="true">
+        <svg
+          className="stage-curtains-svg"
+          viewBox="0 0 1000 500"
+          preserveAspectRatio="none"
+        >
+          <defs>
+            <linearGradient id="curtainFabricL" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#1A1817" />
+              <stop offset="28%" stopColor="#2A2724" />
+              <stop offset="56%" stopColor="#211F1D" />
+              <stop offset="82%" stopColor="#2E2A26" />
+              <stop offset="100%" stopColor="#1E1C1A" />
+            </linearGradient>
+            <linearGradient id="curtainFabricR" x1="1" y1="0" x2="0" y2="0">
+              <stop offset="0%" stopColor="#1A1817" />
+              <stop offset="28%" stopColor="#2A2724" />
+              <stop offset="56%" stopColor="#211F1D" />
+              <stop offset="82%" stopColor="#2E2A26" />
+              <stop offset="100%" stopColor="#1E1C1A" />
+            </linearGradient>
+          </defs>
+
+          {/* Left Curved Swag Curtain */}
+          <path
+            ref={leftBodyRef}
+            d="M -40,0 L 502,0 C 502,175 502,355 502,500 L -40,500 Z"
+            fill="url(#curtainFabricL)"
+            stroke="#141312"
+            strokeWidth="3"
+          />
+          <path
+            ref={leftFold1Ref}
+            d="M 341,0 C 341,175 341,355 341,500"
+            fill="none"
+            stroke="#FAF6EE"
+            strokeWidth="12"
+            opacity="0.055"
+          />
+          <path
+            ref={leftFold2Ref}
+            d="M 180,0 C 180,175 180,355 180,500"
+            fill="none"
+            stroke="#0E0D0C"
+            strokeWidth="16"
+            opacity="0.28"
+          />
+          <path
+            ref={leftTrimRef}
+            d="M 492,0 C 492,175 492,355 492,500"
+            fill="none"
+            stroke={accentPrimary}
+            strokeWidth="7"
+          />
+
+          {/* Right Curved Swag Curtain */}
+          <path
+            ref={rightBodyRef}
+            d="M 1040,0 L 498,0 C 498,175 498,355 498,500 L 1040,500 Z"
+            fill="url(#curtainFabricR)"
+            stroke="#141312"
+            strokeWidth="3"
+          />
+          <path
+            ref={rightFold1Ref}
+            d="M 659,0 C 659,175 659,355 659,500"
+            fill="none"
+            stroke="#FAF6EE"
+            strokeWidth="12"
+            opacity="0.055"
+          />
+          <path
+            ref={rightFold2Ref}
+            d="M 820,0 C 820,175 820,355 820,500"
+            fill="none"
+            stroke="#0E0D0C"
+            strokeWidth="16"
+            opacity="0.28"
+          />
+          <path
+            ref={rightTrimRef}
+            d="M 508,0 C 508,175 508,355 508,500"
+            fill="none"
+            stroke={accentPrimary}
+            strokeWidth="7"
+          />
+
+          {/* Top Proscenium Valance Rail */}
+          <g ref={valanceRef}>
+            <rect x="0" y="0" width="1000" height="12" fill="#181615" />
+            <rect x="0" y="12" width="1000" height="3" fill={accentPrimary} opacity="0.88" />
+          </g>
+        </svg>
+
+        <div className="stage-curtain-clasp">
+          <span className="clasp-shapes">
+            <i className="b-sq" style={{ background: accentPrimary }} />
+            <i className="b-ci" style={{ background: accentSecondary }} />
+            <i className="b-tr" style={{ borderBottomColor: accentTertiary }} />
+          </span>
+          {songTitle && <span className="clasp-title">{songTitle}</span>}
+        </div>
+      </div>
+    );
+  }
+);
+
+export const BandStage = React.memo(
+  forwardRef<BandStageHandle, BandStageProps>(
+    (
+      {
+        characters,
+        tracks,
+        selectedCharacterId,
+        accentMode,
+        autoFocusEnabled,
+        openingSeq,
+        songTitle,
+        onSelectCharacter,
+      },
+      ref
+    ) => {
+      const wrapRef = useRef<HTMLDivElement | null>(null);
+      const svgRef = useRef<SVGSVGElement | null>(null);
+      const domMapRef = useRef<Map<string, CharacterDomRefs>>(new Map());
+      const audienceClusterRefs = useRef<Array<SVGGElement | null>>([]);
+      const spotlightRefs = useRef<Array<SVGPolygonElement | null>>([]);
+
+      // Stage Curtain Opening & Cinematic Camera Push-In state
+      const [curtainPhase, setCurtainPhase] = useState<'idle' | 'closed' | 'opening'>('idle');
+      const openingZoomRef = useRef<number>(1);
+      const openingAnimRef = useRef<{ active: boolean; startMs: number }>({
+        active: false,
+        startMs: 0,
+      });
+
+      // Kinetic Bauhaus backdrop refs (BPM-locked, themed)
+      const bgRingRef = useRef<SVGGElement | null>(null);
+      const bgLeftBlockRef = useRef<SVGGElement | null>(null);
+      const bgRightGeoRef = useRef<SVGGElement | null>(null);
+      const bgDiagLinesRef = useRef<SVGGElement | null>(null);
+      const bgOuterLeftRef = useRef<SVGGElement | null>(null);
+      const bgOuterRightRef = useRef<SVGGElement | null>(null);
+      const bgBarRefs = useRef<Array<SVGRectElement | null>>([]);
+
+      const lastStageAnimTimeRef = useRef<number>(0);
+      const lastPausedTimeRef = useRef<number>(-1);
+      const wasPlayingRef = useRef<boolean>(false);
+      const stageDirtyRef = useRef<boolean>(true);
+      const autoFocusEnabledRef = useRef<boolean>(autoFocusEnabled);
+      autoFocusEnabledRef.current = autoFocusEnabled;
+
+      // Temporary pinch zoom state (springs back cleanly to 1.0x upon release!)
+      const [pinchZoomDisplay, setPinchZoomDisplay] = useState<number>(1);
+      const userZoomRef = useRef<number>(1);
+      const userPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+      const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+      const pinchStateRef = useRef<{
+        startDist: number;
+        startZoom: number;
+        anchorSvgX: number;
+        anchorSvgY: number;
+      } | null>(null);
+      const springBackRef = useRef<{
+        active: boolean;
+        startMs: number;
+        startZoom: number;
+        startPanX: number;
+        startPanY: number;
+      }>({ active: false, startMs: 0, startZoom: 1, startPanX: 0, startPanY: 0 });
+      const wheelReleaseTimerRef = useRef<number | null>(null);
+      const suppressNextClickRef = useRef<boolean>(false);
 
     const [containerAspect, setContainerAspect] = useState<number>(() =>
       typeof window !== 'undefined' && window.innerWidth <= 980 ? 1.15 : 1.95
@@ -221,36 +580,444 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
       () => getCameraViewBox(characters.length, compactMode, containerAspect),
       [characters.length, compactMode, containerAspect]
     );
+    const initialViewBoxRef = useRef<ViewBoxTuple>(targetViewBox);
     const currentViewBoxRef = useRef<ViewBoxTuple>(targetViewBox);
     const targetViewBoxRef = useRef<ViewBoxTuple>(targetViewBox);
     targetViewBoxRef.current = targetViewBox;
+
+    // Auto-Focus cinematic camera state (non-linear S-curve + anti-shake dwell/cooldown)
+    const defaultFocusPose = (vb: ViewBoxTuple): CameraPose => ({
+      cx: vb[0] + vb[2] / 2,
+      cy: vb[1] + vb[3] / 2,
+      zoom: 1,
+    });
+    const focusCurrentRef = useRef<CameraPose>(defaultFocusPose(targetViewBox));
+    const focusStartRef = useRef<CameraPose>(defaultFocusPose(targetViewBox));
+    const focusTargetRef = useRef<CameraPose>(defaultFocusPose(targetViewBox));
+    const focusAnimStartMsRef = useRef<number>(0);
+    const focusAnimDurMsRef = useRef<number>(0);
+    const focusLastCommitMsRef = useRef<number>(0);
+    const focusCandidateRef = useRef<{ pose: CameraPose; sinceMs: number } | null>(null);
+
+    // Exact SVG viewport geometry helper for preserveAspectRatio="xMidYMax meet"
+    const getSvgMetrics = useCallback((base: ViewBoxTuple) => {
+      const svg = svgRef.current;
+      const rect = svg?.getBoundingClientRect();
+      const rectW = rect && rect.width > 1 ? rect.width : 1000;
+      const rectH = rect && rect.height > 1 ? rect.height : 500;
+      const left = rect ? rect.left : 0;
+      const top = rect ? rect.top : 0;
+      const [bx, by, bw, bh] = base;
+      const baseScale = Math.min(rectW / bw, rectH / bh);
+      const offX = (rectW - bw * baseScale) / 2;
+      const offY = rectH - bh * baseScale;
+      return { left, top, rectW, rectH, bx, by, bw, bh, baseScale, offX, offY };
+    }, []);
+
+    const clampPan = useCallback(
+      (base: ViewBoxTuple, zoom: number, ox: number, oy: number): { x: number; y: number } => {
+        if (zoom <= 1.0005) return { x: 0, y: 0 };
+        const { rectW, rectH, baseScale, offX, offY } = getSvgMetrics(base);
+        const factor = 1 - 1 / zoom;
+        const minOx = -(offX / baseScale) * factor;
+        const maxOx = ((rectW - offX) / baseScale) * factor;
+        const minOy = -(offY / baseScale) * factor;
+        const maxOy = ((rectH - offY) / baseScale) * factor;
+        return {
+          x: clamp(ox, Math.min(minOx, maxOx), Math.max(minOx, maxOx)),
+          y: clamp(oy, Math.min(minOy, maxOy), Math.max(minOy, maxOy)),
+        };
+      },
+      [getSvgMetrics]
+    );
+
+    // Compute the active focus-layer viewBox from baseViewBox + focusCurrentRef
+    const getFocusViewBox = useCallback((): ViewBoxTuple => {
+      const base = currentViewBoxRef.current;
+      const [bx, by, bw, bh] = base;
+      const fz = clamp(focusCurrentRef.current.zoom, 1, MAX_AUTO_FOCUS_ZOOM);
+      if (fz <= 1.001) {
+        return [bx, by, bw, bh];
+      }
+      const fw = bw / fz;
+      const fh = bh / fz;
+      const rawOx = focusCurrentRef.current.cx - fw / 2 - bx;
+      const rawOy = focusCurrentRef.current.cy - fh / 2 - by;
+      const clamped = clampPan(base, fz, rawOx, rawOy);
+      return [bx + clamped.x, by + clamped.y, fw, fh];
+    }, [clampPan]);
+
+    const applyStageViewBox = useCallback(() => {
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rawFocusVB = getFocusViewBox();
+
+      // Apply theatrical opening push-in zoom (starts wide at 0.78x and glides into 1.0x)
+      const opZ = clamp(openingZoomRef.current, OPENING_START_ZOOM, 1);
+      let focusVB: ViewBoxTuple = rawFocusVB;
+      if (opZ < 0.999) {
+        const ow = rawFocusVB[2] / opZ;
+        const oh = rawFocusVB[3] / opZ;
+        const ox = rawFocusVB[0] + (rawFocusVB[2] - ow) / 2;
+        const oy = rawFocusVB[1] + (rawFocusVB[3] - oh) * 0.86;
+        focusVB = [ox, oy, ow, oh];
+      }
+
+      const pinchZ = clamp(userZoomRef.current, MIN_STAGE_ZOOM, MAX_PINCH_ZOOM);
+      userZoomRef.current = pinchZ;
+
+      if (pinchZ <= 1.001) {
+        userPanRef.current = { x: 0, y: 0 };
+        svg.setAttribute(
+          'viewBox',
+          `${focusVB[0].toFixed(2)} ${focusVB[1].toFixed(2)} ${focusVB[2].toFixed(2)} ${focusVB[3].toFixed(2)}`
+        );
+        return;
+      }
+
+      const clampedPinchPan = clampPan(
+        focusVB,
+        pinchZ,
+        userPanRef.current.x,
+        userPanRef.current.y
+      );
+      userPanRef.current = clampedPinchPan;
+      const vx = focusVB[0] + clampedPinchPan.x;
+      const vy = focusVB[1] + clampedPinchPan.y;
+      const vw = focusVB[2] / pinchZ;
+      const vh = focusVB[3] / pinchZ;
+      svg.setAttribute(
+        'viewBox',
+        `${vx.toFixed(2)} ${vy.toFixed(2)} ${vw.toFixed(2)} ${vh.toFixed(2)}`
+      );
+    }, [clampPan, getFocusViewBox]);
+
+    const syncPinchDisplay = useCallback((nextZoom: number) => {
+      const rounded = Number(nextZoom.toFixed(1));
+      setPinchZoomDisplay((prev) =>
+        Math.abs(prev - rounded) >= 0.1 || (nextZoom <= 1.01 && prev !== 1)
+          ? nextZoom <= 1.01
+            ? 1
+            : rounded
+          : prev
+      );
+    }, []);
+
+    // Trigger rapid smooth spring-back to 1.0x after temporary pinch finishes
+    const triggerPinchSpringBack = useCallback(() => {
+      if (userZoomRef.current <= 1.002) {
+        userZoomRef.current = 1;
+        userPanRef.current = { x: 0, y: 0 };
+        springBackRef.current.active = false;
+        syncPinchDisplay(1);
+        applyStageViewBox();
+        return;
+      }
+      springBackRef.current = {
+        active: true,
+        startMs: performance.now(),
+        startZoom: userZoomRef.current,
+        startPanX: userPanRef.current.x,
+        startPanY: userPanRef.current.y,
+      };
+      stageDirtyRef.current = true;
+    }, [applyStageViewBox, syncPinchDisplay]);
+
+    // Commit a non-linear ease-in-out focus camera transition
+    const commitFocusTarget = useCallback(
+      (nextPose: CameraPose, nowMs: number, customDurationMs?: number) => {
+        const cur = focusCurrentRef.current;
+        const bw = Math.max(200, currentViewBoxRef.current[2]);
+        const distNorm = Math.hypot(nextPose.cx - cur.cx, nextPose.cy - cur.cy) / bw;
+        const zoomDiff = Math.abs(nextPose.zoom - cur.zoom);
+        const travel = Math.max(distNorm, zoomDiff / 1.4);
+        const dur = customDurationMs ?? clamp(960 + travel * 820, 960, 1720);
+
+        focusStartRef.current = { ...cur };
+        focusTargetRef.current = { ...nextPose };
+        focusAnimStartMsRef.current = nowMs;
+        focusAnimDurMsRef.current = dur;
+        focusLastCommitMsRef.current = nowMs;
+        focusCandidateRef.current = null;
+        stageDirtyRef.current = true;
+      },
+      []
+    );
+
+    // Smoothly return to full stage when user disables Focus toggle or switches band size
+    useEffect(() => {
+      if (!autoFocusEnabled) {
+        const base = currentViewBoxRef.current;
+        const full = { cx: base[0] + base[2] / 2, cy: base[1] + base[3] / 2, zoom: 1 };
+        if (focusCurrentRef.current.zoom > 1.01 || focusTargetRef.current.zoom > 1.01) {
+          commitFocusTarget(full, performance.now(), 720);
+        }
+      }
+    }, [autoFocusEnabled, commitFocusTarget]);
+
+    useEffect(() => {
+      const full = {
+        cx: targetViewBox[0] + targetViewBox[2] / 2,
+        cy: targetViewBox[1] + targetViewBox[3] / 2,
+        zoom: 1,
+      };
+      focusCurrentRef.current = full;
+      focusStartRef.current = full;
+      focusTargetRef.current = full;
+      focusAnimDurMsRef.current = 0;
+      focusCandidateRef.current = null;
+      stageDirtyRef.current = true;
+    }, [characters.length, targetViewBox]);
+
+    // Theatrical Stage Curtain Opening + Wide-to-1x Camera Push-In whenever a new song opens
+    useEffect(() => {
+      if (openingSeq <= 0) return;
+
+      // Snap base viewBox immediately behind closed curtains so the new cast starts cleanly framed
+      currentViewBoxRef.current = [...targetViewBoxRef.current] as ViewBoxTuple;
+      const full = {
+        cx: currentViewBoxRef.current[0] + currentViewBoxRef.current[2] / 2,
+        cy: currentViewBoxRef.current[1] + currentViewBoxRef.current[3] / 2,
+        zoom: 1,
+      };
+      focusCurrentRef.current = full;
+      focusStartRef.current = full;
+      focusTargetRef.current = full;
+      focusAnimDurMsRef.current = 0;
+      focusCandidateRef.current = null;
+      userZoomRef.current = 1;
+      userPanRef.current = { x: 0, y: 0 };
+      springBackRef.current.active = false;
+
+      openingZoomRef.current = OPENING_START_ZOOM;
+      openingAnimRef.current = {
+        active: true,
+        startMs: performance.now() + OPENING_CAMERA_DELAY_MS,
+      };
+      stageDirtyRef.current = true;
+      applyStageViewBox();
+
+      setCurtainPhase('closed');
+      let openTimer = 0;
+      let doneTimer = 0;
+      const raf = window.requestAnimationFrame(() => {
+        openTimer = window.setTimeout(() => {
+          setCurtainPhase('opening');
+        }, 120);
+        doneTimer = window.setTimeout(() => {
+          setCurtainPhase('idle');
+        }, 1180);
+      });
+
+      return () => {
+        window.cancelAnimationFrame(raf);
+        window.clearTimeout(openTimer);
+        window.clearTimeout(doneTimer);
+      };
+    }, [openingSeq, applyStageViewBox]);
+
+    // Convert a screen client point into SVG user-space coordinates under the current viewBox
+    const clientToSvgPoint = useCallback(
+      (clientX: number, clientY: number) => {
+        const focusVB = getFocusViewBox();
+        const { left, top, bx, by, baseScale, offX, offY } = getSvgMetrics(focusVB);
+        const s = baseScale * userZoomRef.current;
+        const vx = bx + userPanRef.current.x;
+        const vy = by + userPanRef.current.y;
+        return {
+          x: vx + (clientX - left - offX) / s,
+          y: vy + (clientY - top - offY) / s,
+        };
+      },
+      [getFocusViewBox, getSvgMetrics]
+    );
+
+    // Temporary pinch zoom anchored around an arbitrary screen client point
+    const zoomAtPoint = useCallback(
+      (nextZoomRaw: number, clientX: number, clientY: number, anchorSvg?: { x: number; y: number }) => {
+        springBackRef.current.active = false;
+        const focusVB = getFocusViewBox();
+        const anchor = anchorSvg ?? clientToSvgPoint(clientX, clientY);
+        const nextZoom = clamp(nextZoomRaw, MIN_STAGE_ZOOM, MAX_PINCH_ZOOM);
+        const { left, top, bx, by, baseScale, offX, offY } = getSvgMetrics(focusVB);
+        const nextS = baseScale * nextZoom;
+        const nextVx = anchor.x - (clientX - left - offX) / nextS;
+        const nextVy = anchor.y - (clientY - top - offY) / nextS;
+
+        userZoomRef.current = nextZoom;
+        userPanRef.current = clampPan(focusVB, nextZoom, nextVx - bx, nextVy - by);
+        applyStageViewBox();
+        syncPinchDisplay(nextZoom);
+      },
+      [applyStageViewBox, clampPan, clientToSvgPoint, getFocusViewBox, getSvgMetrics, syncPinchDisplay]
+    );
+
+    // Trackpad pinch (ctrlKey + wheel) -> temporary zoom, springs back quickly when gesture ends
+    useEffect(() => {
+      const el = wrapRef.current;
+      if (!el) return;
+
+      const onWheel = (e: WheelEvent) => {
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          const factor = Math.exp(-e.deltaY * 0.0085);
+          zoomAtPoint(userZoomRef.current * factor, e.clientX, e.clientY);
+          if (wheelReleaseTimerRef.current !== null) {
+            window.clearTimeout(wheelReleaseTimerRef.current);
+          }
+          wheelReleaseTimerRef.current = window.setTimeout(() => {
+            wheelReleaseTimerRef.current = null;
+            triggerPinchSpringBack();
+          }, 190);
+        }
+      };
+
+      const preventGesture = (e: Event) => {
+        e.preventDefault();
+      };
+
+      el.addEventListener('wheel', onWheel, { passive: false });
+      el.addEventListener('gesturestart', preventGesture, { passive: false });
+      el.addEventListener('gesturechange', preventGesture, { passive: false });
+      return () => {
+        el.removeEventListener('wheel', onWheel);
+        el.removeEventListener('gesturestart', preventGesture);
+        el.removeEventListener('gesturechange', preventGesture);
+        if (wheelReleaseTimerRef.current !== null) {
+          window.clearTimeout(wheelReleaseTimerRef.current);
+        }
+      };
+    }, [triggerPinchSpringBack, zoomAtPoint]);
+
+    useEffect(() => {
+      applyStageViewBox();
+    }, [applyStageViewBox, containerAspect]);
+
+    // Temporary two-finger pinch-to-zoom (1x..5x); springs back swiftly upon release
+    const beginPinchFromPointers = useCallback(() => {
+      const pts = Array.from(activePointersRef.current.values());
+      if (pts.length < 2) return;
+      springBackRef.current.active = false;
+      const [p1, p2] = pts;
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const anchor = clientToSvgPoint(midX, midY);
+      pinchStateRef.current = {
+        startDist: Math.max(10, dist),
+        startZoom: userZoomRef.current,
+        anchorSvgX: anchor.x,
+        anchorSvgY: anchor.y,
+      };
+      suppressNextClickRef.current = true;
+    }, [clientToSvgPoint]);
+
+    const handleStagePointerDown = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activePointersRef.current.size >= 2) {
+          beginPinchFromPointers();
+        }
+      },
+      [beginPinchFromPointers]
+    );
+
+    const handleStagePointerMove = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        if (!activePointersRef.current.has(e.pointerId)) return;
+        activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (activePointersRef.current.size >= 2 && pinchStateRef.current) {
+          const pts = Array.from(activePointersRef.current.values());
+          const [p1, p2] = pts;
+          const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+          const midX = (p1.x + p2.x) / 2;
+          const midY = (p1.y + p2.y) / 2;
+          const nextZoom =
+            pinchStateRef.current.startZoom * (dist / pinchStateRef.current.startDist);
+          zoomAtPoint(nextZoom, midX, midY, {
+            x: pinchStateRef.current.anchorSvgX,
+            y: pinchStateRef.current.anchorSvgY,
+          });
+          suppressNextClickRef.current = true;
+        }
+      },
+      [zoomAtPoint]
+    );
+
+    const handleStagePointerUp = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        activePointersRef.current.delete(e.pointerId);
+
+        if (activePointersRef.current.size < 2 && pinchStateRef.current) {
+          pinchStateRef.current = null;
+          triggerPinchSpringBack();
+        }
+
+        if (activePointersRef.current.size === 0 && suppressNextClickRef.current) {
+          window.setTimeout(() => {
+            suppressNextClickRef.current = false;
+          }, 0);
+        }
+      },
+      [triggerPinchSpringBack]
+    );
+
+    const handleStageClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+      if (suppressNextClickRef.current) {
+        e.stopPropagation();
+        e.preventDefault();
+        suppressNextClickRef.current = false;
+      }
+    }, []);
 
     const charsRef = useRef(characters);
     const tracksRef = useRef(tracks);
     const accentRef = useRef(accentMode);
     const slotsRef = useRef<Record<string, StageSlotLayout>>(stageLayout.slotsByCharId);
+    const horizonYRef = useRef<number>(stageLayout.stageHorizonY);
 
     charsRef.current = characters;
     tracksRef.current = tracks;
     accentRef.current = accentMode;
     slotsRef.current = stageLayout.slotsByCharId;
+    horizonYRef.current = stageLayout.stageHorizonY;
+
+    const trackColorMap = useMemo(() => {
+      const m = new Map<string, string>();
+      for (const tr of tracks) m.set(tr.id, tr.color);
+      return m;
+    }, [tracks]);
+    const trackColorMapRef = useRef(trackColorMap);
+    trackColorMapRef.current = trackColorMap;
+
+    // Mark stage dirty whenever characters, tracks, layout, or theme changes so paused view updates once
+    useEffect(() => {
+      stageDirtyRef.current = true;
+    }, [characters, tracks, accentMode, stageLayout]);
 
     const registerRefs = useCallback((id: string, refs: CharacterDomRefs) => {
       domMapRef.current.set(id, refs);
+      stageDirtyRef.current = true;
     }, []);
 
     const getAccentForChar = useCallback((char: CharacterConfig) => {
       const theme = ACCENT_THEMES[accentRef.current];
       if (accentRef.current === 'bauhaus-tri' && char.trackId) {
-        const track = tracksRef.current.find((t) => t.id === char.trackId);
-        if (track) return track.color;
+        const col = trackColorMapRef.current.get(char.trackId);
+        if (col) return col;
       }
       return theme.primary;
     }, []);
 
     useImperativeHandle(ref, () => ({
       updateFrame: (snapshot: PlaybackSnapshot) => {
-        // 0. Smooth cinematic camera zoom (zooms in for solo/small combos, pulls back for big bands)
+        const nowMs = performance.now();
+        const isPlaying = snapshot.isPlaying;
+        const t = snapshot.currentTime;
+        let viewBoxChanged = false;
+
+        // 0A. Base framing viewBox easing (adapts smoothly to performer count / resize)
         if (svgRef.current) {
           const cur = currentViewBoxRef.current;
           const tgt = targetViewBoxRef.current;
@@ -265,55 +1032,324 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
             cur[1] += (tgt[1] - cur[1]) * ease;
             cur[2] += (tgt[2] - cur[2]) * ease;
             cur[3] += (tgt[3] - cur[3]) * ease;
-            svgRef.current.setAttribute(
-              'viewBox',
-              `${cur[0].toFixed(1)} ${cur[1].toFixed(1)} ${cur[2].toFixed(1)} ${cur[3].toFixed(1)}`
-            );
+            viewBoxChanged = true;
           } else if (diff > 0) {
             currentViewBoxRef.current = [...tgt] as ViewBoxTuple;
-            svgRef.current.setAttribute('viewBox', tgt.join(' '));
+            viewBoxChanged = true;
           }
         }
 
-        const t = snapshot.currentTime;
+        // 0B. Temporary pinch-zoom spring-back animation (rapid cubic ease-out back to 1.0x)
+        const sb = springBackRef.current;
+        if (sb.active) {
+          const u = clamp((nowMs - sb.startMs) / PINCH_SPRING_BACK_MS, 0, 1);
+          const e = easeOutCubic(u);
+          userZoomRef.current = sb.startZoom + (1 - sb.startZoom) * e;
+          userPanRef.current = {
+            x: sb.startPanX * (1 - e),
+            y: sb.startPanY * (1 - e),
+          };
+          syncPinchDisplay(userZoomRef.current);
+          viewBoxChanged = true;
+          if (u >= 1) {
+            sb.active = false;
+            userZoomRef.current = 1;
+            userPanRef.current = { x: 0, y: 0 };
+            syncPinchDisplay(1);
+          }
+        }
+
+        // 0B-2. Theatrical Opening Camera Push-In (0.78x wide establishing shot -> 1.0x S-curve)
+        const opAnim = openingAnimRef.current;
+        if (opAnim.active) {
+          if (nowMs >= opAnim.startMs) {
+            const u = clamp((nowMs - opAnim.startMs) / OPENING_CAMERA_DURATION_MS, 0, 1);
+            const e = smootherstep(u);
+            openingZoomRef.current = OPENING_START_ZOOM + (1 - OPENING_START_ZOOM) * e;
+            viewBoxChanged = true;
+            if (u >= 1) {
+              openingZoomRef.current = 1;
+              opAnim.active = false;
+            }
+          } else {
+            viewBoxChanged = true;
+          }
+        }
+
+        // 0C. Smart Auto-Focus Director Camera (max 2.4x, anti-shake dwell/cooldown, S-curve ease-in-out)
+        const base = currentViewBoxRef.current;
+        const [bx, by, bw, bh] = base;
+        const fullPose: CameraPose = { cx: bx + bw / 2, cy: by + bh / 2, zoom: 1 };
+
+        if (isPlaying && autoFocusEnabledRef.current && charsRef.current.length > 1) {
+          const activeBoxes: Array<{
+            x: number;
+            y: number;
+            minX: number;
+            maxX: number;
+            minY: number;
+            maxY: number;
+          }> = [];
+
+          for (const char of charsRef.current) {
+            const st = snapshot.characterStates[char.id];
+            const slot = slotsRef.current[char.id];
+            if (!st || !slot) continue;
+            const since = t - st.lastTriggerTime;
+            const recentlyActive = st.active || (since >= 0 && since < FOCUS_ACTIVE_HOLD_SEC);
+            if (!recentlyActive) continue;
+
+            const isDrum = char.instrumentType === 'drums';
+            const halfW = (isDrum ? 112 : 62) * slot.scale;
+            const topH = 104 * slot.scale;
+            const botH = 88 * slot.scale;
+            activeBoxes.push({
+              x: slot.x,
+              y: slot.y,
+              minX: slot.x - halfW,
+              maxX: slot.x + halfW,
+              minY: slot.y - topH,
+              maxY: slot.y + botH,
+            });
+          }
+
+          let idealPose: CameraPose = fullPose;
+          if (activeBoxes.length > 0 && activeBoxes.length < charsRef.current.length) {
+            let minX = Infinity;
+            let maxX = -Infinity;
+            let minY = Infinity;
+            let maxY = -Infinity;
+            for (const b of activeBoxes) {
+              if (b.minX < minX) minX = b.minX;
+              if (b.maxX > maxX) maxX = b.maxX;
+              if (b.minY < minY) minY = b.minY;
+              if (b.maxY > maxY) maxY = b.maxY;
+            }
+            const boxW = Math.max(150, (maxX - minX) * 1.32);
+            const boxH = Math.max(130, (maxY - minY) * 1.32);
+            const reqW = Math.max(boxW, boxH * (bw / bh));
+            const rawZoom = clamp(bw / reqW, 1, MAX_AUTO_FOCUS_ZOOM);
+
+            if (rawZoom >= 1.18) {
+              const fw = bw / rawZoom;
+              const fh = bh / rawZoom;
+              const rawCx = (minX + maxX) / 2;
+              const rawCy = (minY + maxY) / 2;
+              const clamped = clampPan(base, rawZoom, rawCx - fw / 2 - bx, rawCy - fh / 2 - by);
+              idealPose = {
+                cx: bx + clamped.x + fw / 2,
+                cy: by + clamped.y + fh / 2,
+                zoom: rawZoom,
+              };
+            }
+          }
+
+          // Check whether any active player falls outside the currently framed focus viewBox
+          const curFocusVB = getFocusViewBox();
+          const padInX = curFocusVB[2] * 0.06;
+          const padInY = curFocusVB[3] * 0.06;
+          let anyOffscreen = false;
+          for (const b of activeBoxes) {
+            if (
+              b.x < curFocusVB[0] + padInX ||
+              b.x > curFocusVB[0] + curFocusVB[2] - padInX ||
+              b.y < curFocusVB[1] + padInY ||
+              b.y > curFocusVB[1] + curFocusVB[3] - padInY
+            ) {
+              anyOffscreen = true;
+              break;
+            }
+          }
+
+          const committed = focusTargetRef.current;
+          const distNorm = Math.hypot(idealPose.cx - committed.cx, idealPose.cy - committed.cy) / bw;
+          const zoomDiff = Math.abs(idealPose.zoom - committed.zoom);
+          const wantsFullReset = idealPose.zoom <= 1.01 && committed.zoom > 1.15;
+          const significantChange =
+            anyOffscreen || wantsFullReset || distNorm >= 0.085 || zoomDiff >= 0.18;
+
+          if (!significantChange) {
+            focusCandidateRef.current = null;
+          } else {
+            const cand = focusCandidateRef.current;
+            if (!cand) {
+              focusCandidateRef.current = { pose: idealPose, sinceMs: nowMs };
+            } else {
+              // Smooth candidate pose gently while waiting through dwell window
+              cand.pose = {
+                cx: cand.pose.cx * 0.72 + idealPose.cx * 0.28,
+                cy: cand.pose.cy * 0.72 + idealPose.cy * 0.28,
+                zoom: cand.pose.zoom * 0.72 + idealPose.zoom * 0.28,
+              };
+              const dwellNeeded = anyOffscreen ? FOCUS_OFFSCREEN_DWELL_MS : FOCUS_DWELL_MS;
+              const cooldownNeeded = anyOffscreen ? FOCUS_OFFSCREEN_COOLDOWN_MS : FOCUS_COOLDOWN_MS;
+              if (
+                nowMs - cand.sinceMs >= dwellNeeded &&
+                nowMs - focusLastCommitMsRef.current >= cooldownNeeded
+              ) {
+                commitFocusTarget(cand.pose, nowMs);
+              }
+            }
+          }
+        } else if (!isPlaying && focusTargetRef.current.zoom > 1.01) {
+          // Smoothly glide back to full stage overview when paused/stopped
+          commitFocusTarget(fullPose, nowMs, 820);
+        }
+
+        // Advance active S-curve focus animation at smooth 60fps
+        let focusAnimating = false;
+        if (focusAnimDurMsRef.current > 0) {
+          const u = clamp((nowMs - focusAnimStartMsRef.current) / focusAnimDurMsRef.current, 0, 1);
+          const e = smootherstep(u);
+          const st = focusStartRef.current;
+          const tg = focusTargetRef.current;
+          focusCurrentRef.current = {
+            cx: st.cx + (tg.cx - st.cx) * e,
+            cy: st.cy + (tg.cy - st.cy) * e,
+            zoom: Math.exp(Math.log(Math.max(1, st.zoom)) + (Math.log(Math.max(1, tg.zoom)) - Math.log(Math.max(1, st.zoom))) * e),
+          };
+          viewBoxChanged = true;
+          if (u >= 1) {
+            focusCurrentRef.current = { ...tg };
+            focusAnimDurMsRef.current = 0;
+          } else {
+            focusAnimating = true;
+          }
+        }
+
+        if (viewBoxChanged) {
+          applyStageViewBox();
+        }
+
+        // Zero-cost paused idle: skip all SVG element mutations when paused and nothing changed!
+        if (!isPlaying) {
+          const timeChanged = Math.abs(t - lastPausedTimeRef.current) > 0.001;
+          if (
+            !wasPlayingRef.current &&
+            !stageDirtyRef.current &&
+            !timeChanged &&
+            !viewBoxChanged &&
+            !focusAnimating &&
+            !sb.active &&
+            !opAnim.active
+          ) {
+            return;
+          }
+          wasPlayingRef.current = false;
+          stageDirtyRef.current = false;
+          lastPausedTimeRef.current = t;
+        } else {
+          wasPlayingRef.current = true;
+          // Adaptive SVG frame pacing for large ensembles (>=10 performers): ~33fps SVG updates while camera stays 60fps
+          const minIntervalMs = charsRef.current.length >= 10 ? 30 : 14;
+          if (nowMs - lastStageAnimTimeRef.current < minIntervalMs && !stageDirtyRef.current) {
+            return;
+          }
+          lastStageAnimTimeRef.current = nowMs;
+          stageDirtyRef.current = false;
+        }
+
         const beats = snapshot.totalBeats;
         const songSecPerBeat = 60 / Math.max(30, snapshot.bpm);
-        const bpmScale = Math.max(0.55, Math.min(1.6, snapshot.effectiveBpm / 120));
-        const nowPerf = performance.now() * 0.001;
-        const beatBounce = snapshot.isPlaying
+        const beatBounce = isPlaying
           ? Math.pow(Math.max(0, Math.cos(snapshot.beatPhase * Math.PI * 2)), 2)
           : 0;
+        const downbeatAccent = isPlaying && snapshot.beat === 1 ? beatBounce * 0.45 : 0;
 
         // 1. Overhead stage spotlight beams pulse warmly on beat
         for (let i = 0; i < spotlightRefs.current.length; i++) {
           const beam = spotlightRefs.current[i];
           if (!beam) continue;
           const baseOp = i === 1 ? 0.24 : 0.16;
-          const op = snapshot.isPlaying ? baseOp + beatBounce * 0.11 : baseOp;
-          beam.setAttribute('opacity', op.toFixed(3));
+          const op = isPlaying ? baseOp + beatBounce * 0.11 : baseOp;
+          setAttr(beam, 'opacity', op.toFixed(3));
         }
 
-        // 2. Unaligned, lively audience bobbing & swaying strictly synced to current BPM & playbackRate
-        const crowdEnergy = Math.max(0.7, Math.min(1.25, snapshot.effectiveBpm / 115));
-        for (let i = 0; i < AUDIENCE_MEMBERS.length; i++) {
-          const g = audienceRefs.current[i];
-          if (!g) continue;
-          const m = AUDIENCE_MEMBERS[i];
-          // Continuous beat-locked bounce (1 bounce per beat, slight per-person phase offset)
-          const beatCycle = ((beats + m.phase * 0.45) % 1 + 1) % 1;
-          const bobShape = Math.pow(Math.sin(beatCycle * Math.PI), 1.35);
-          const bob = snapshot.isPlaying
-            ? bobShape * -m.bounceAmp * crowdEnergy
-            : Math.sin(nowPerf * (1.2 + m.phase) * bpmScale + i * 1.7) * -1.4;
-          // 1 full left-right sway every 2 beats (strictly locked to BPM)
-          const sway = snapshot.isPlaying
-            ? Math.sin((beats + m.phase * 1.6) * Math.PI) * m.swayAmp * (0.85 + 0.15 * crowdEnergy)
-            : Math.sin(nowPerf * 0.85 * bpmScale + i) * 1.1;
-          const rot = m.tilt + sway;
-          g.setAttribute(
+        // 1b. BPM-synced Bauhaus Kinetic Backdrop (themed color blocks, rings & lines)
+        const hY = horizonYRef.current;
+        if (bgRingRef.current) {
+          const ringRot = isPlaying ? (beats * 12) % 360 : 0;
+          const ringScale = isPlaying ? 1 + beatBounce * 0.048 + downbeatAccent * 0.04 : 1;
+          setAttr(
+            bgRingRef.current,
             'transform',
-            `translate(${m.x}, ${(m.baseY + bob).toFixed(2)}) rotate(${rot.toFixed(2)}) scale(${m.scale})`
+            `translate(540, 232) rotate(${ringRot.toFixed(2)}) scale(${ringScale.toFixed(3)})`
           );
+        }
+        if (bgLeftBlockRef.current) {
+          const sway = isPlaying ? Math.sin(beats * Math.PI) * 14 : 0;
+          const lift = isPlaying ? -beatBounce * 9 : 0;
+          const tilt = isPlaying ? Math.cos(beats * Math.PI * 0.5) * 6 : 0;
+          const sc = isPlaying ? 1 + beatBounce * 0.075 : 1;
+          setAttr(
+            bgLeftBlockRef.current,
+            'transform',
+            `translate(${(248 + sway).toFixed(1)}, ${(116 + lift).toFixed(1)}) rotate(${tilt.toFixed(1)}) scale(${sc.toFixed(3)})`
+          );
+        }
+        if (bgRightGeoRef.current) {
+          const sway = isPlaying ? -Math.sin(beats * Math.PI) * 14 : 0;
+          const lift = isPlaying ? -Math.pow(Math.max(0, Math.sin(snapshot.beatPhase * Math.PI * 2)), 2) * 8 - beatBounce * 5 : 0;
+          const tilt = isPlaying ? -Math.cos(beats * Math.PI * 0.5) * 7 : 0;
+          const sc = isPlaying ? 1 + beatBounce * 0.07 : 1;
+          setAttr(
+            bgRightGeoRef.current,
+            'transform',
+            `translate(${(832 + sway).toFixed(1)}, ${(118 + lift).toFixed(1)}) rotate(${tilt.toFixed(1)}) scale(${sc.toFixed(3)})`
+          );
+        }
+        if (bgDiagLinesRef.current) {
+          const glide = isPlaying ? Math.sin(beats * Math.PI * 0.5) * 34 : 0;
+          const op = isPlaying ? 0.34 + beatBounce * 0.24 : 0.32;
+          setAttr(bgDiagLinesRef.current, 'transform', `translate(${glide.toFixed(1)}, 0)`);
+          setAttr(bgDiagLinesRef.current, 'opacity', op.toFixed(3));
+        }
+        if (bgOuterLeftRef.current) {
+          const sc = isPlaying ? 1 + beatBounce * 0.08 : 1;
+          const yOff = isPlaying ? Math.sin(beats * Math.PI * 0.5) * 10 : 0;
+          setAttr(
+            bgOuterLeftRef.current,
+            'transform',
+            `translate(74, ${(204 + yOff).toFixed(1)}) scale(${sc.toFixed(3)})`
+          );
+        }
+        if (bgOuterRightRef.current) {
+          const sc = isPlaying ? 1 + beatBounce * 0.08 : 1;
+          const yOff = isPlaying ? -Math.sin(beats * Math.PI * 0.5) * 10 : 0;
+          setAttr(
+            bgOuterRightRef.current,
+            'transform',
+            `translate(1006, ${(198 + yOff).toFixed(1)}) scale(${sc.toFixed(3)})`
+          );
+        }
+        for (let i = 0; i < BG_BAR_XS.length; i++) {
+          const bar = bgBarRefs.current[i];
+          if (!bar) continue;
+          const phase = ((beats + i * 0.22) % 1 + 1) % 1;
+          const wave = isPlaying
+            ? 0.42 + Math.pow(Math.sin(phase * Math.PI), 1.4) * 0.72 + (i === 2 ? downbeatAccent * 0.4 : 0)
+            : 0.48 + (i % 2 === 0 ? 0.14 : 0);
+          setAttr(
+            bar,
+            'transform',
+            `translate(${BG_BAR_XS[i]}, ${hY}) scale(1, ${wave.toFixed(3)})`
+          );
+        }
+
+        // 2. Audience wave clusters (6 group transforms instead of 46 individual transforms!)
+        const crowdEnergy = Math.max(0.7, Math.min(1.25, snapshot.effectiveBpm / 115));
+        for (let i = 0; i < AUDIENCE_CLUSTERS.length; i++) {
+          const g = audienceClusterRefs.current[i];
+          if (!g) continue;
+          if (!isPlaying) {
+            setAttr(g, 'transform', 'translate(0, 0)');
+            continue;
+          }
+          const cl = AUDIENCE_CLUSTERS[i];
+          const beatCycle = ((beats + cl.phase * 0.45) % 1 + 1) % 1;
+          const bob = Math.pow(Math.sin(beatCycle * Math.PI), 1.35) * -cl.bounceAmp * crowdEnergy;
+          const swayX = Math.sin((beats + cl.phase * 1.6) * Math.PI) * cl.swayAmp * (0.85 + 0.15 * crowdEnergy);
+          setAttr(g, 'transform', `translate(${swayX.toFixed(2)}, ${bob.toFixed(2)})`);
         }
 
         // 3. Drive all dynamic performers strictly in musical beat subdivisions (matches live BPM & playbackRate!)
@@ -333,69 +1369,58 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
 
           // Individualized BPM-locked groove sway (1 full sway cycle every 2 beats)
           const charBeat = (snapshot.beatPhase + groovePhase * 0.35) % 1;
-          const charBounce = snapshot.isPlaying
+          const charBounce = isPlaying
             ? Math.pow(Math.max(0, Math.cos(charBeat * Math.PI * 2)), 2)
             : 0;
-          const idleY = snapshot.isPlaying
-            ? -charBounce * (2.2 + groovePhase * 2.4)
-            : Math.sin(nowPerf * 1.4 * bpmScale + groovePhase * 6.28) * -1.0;
-          const idleSway = snapshot.isPlaying
+          const idleY = isPlaying ? -charBounce * (2.2 + groovePhase * 2.4) : 0;
+          const idleSway = isPlaying
             ? Math.sin(beats * Math.PI + groovePhase * 6.28) * (1.8 + groovePhase * 1.6)
-            : Math.sin(nowPerf * 0.95 * bpmScale + groovePhase * 6.28) * 0.9;
+            : 0;
 
           // Tail wags once per beat idle, twice per beat (eighth-note) while playing
           const tailFreq = active ? 2.0 : 1.0;
-          const tailWag = snapshot.isPlaying
+          const tailWag = isPlaying
             ? Math.sin(beats * Math.PI * 2 * tailFreq + char.slotIndex) * (active ? 16 : 7)
-            : Math.sin(nowPerf * 1.9 * bpmScale + char.slotIndex) * 2.8;
-          if (dom.tailG) {
-            dom.tailG.setAttribute(
-              'transform',
-              `translate(-25, 22) rotate(${tailWag.toFixed(1)})`
-            );
-          }
+            : 0;
+          setAttr(dom.tailG, 'transform', `translate(-25, 22) rotate(${tailWag.toFixed(1)})`);
 
           // Floating borderless theme-colored note text (duration scales cleanly with BPM!)
           if (dom.noteBadgeG && dom.noteBadgeText && char.instrumentType !== 'drums') {
             const since = t - (state?.lastTriggerTime ?? -10);
-            if (state?.latestNoteName && since >= 0 && since < noteFloatDur) {
+            if (isPlaying && state?.latestNoteName && since >= 0 && since < noteFloatDur) {
               const progress = since / noteFloatDur;
               const fade = progress < 0.24 ? 1 : Math.max(0, 1 - (progress - 0.24) / 0.76);
               const floatY = -86 - progress * 20;
-              dom.noteBadgeG.setAttribute('opacity', fade.toFixed(2));
-              dom.noteBadgeG.setAttribute('transform', `translate(0, ${floatY.toFixed(1)})`);
-              dom.noteBadgeText.setAttribute('fill', accent);
+              setAttr(dom.noteBadgeG, 'opacity', fade.toFixed(2));
+              setAttr(dom.noteBadgeG, 'transform', `translate(0, ${floatY.toFixed(1)})`);
+              setAttr(dom.noteBadgeText, 'fill', accent);
               if (dom.noteBadgeText.textContent !== state.latestNoteName) {
                 dom.noteBadgeText.textContent = state.latestNoteName;
               }
             } else {
-              dom.noteBadgeG.setAttribute('opacity', '0');
+              setAttr(dom.noteBadgeG, 'opacity', '0');
             }
           }
 
-          // Instrument-specific kinetic transforms (combining baseTilt + organic sway)
+          // Instrument-specific kinetic transforms (all diff-cached via setAttr to skip redundant DOM writes!)
           if (char.instrumentType === 'brass') {
             const lean = baseTilt + (active ? -7.5 * intensity : idleSway);
             const lift = active ? -4.5 * intensity : idleY;
-            dom.torsoG?.setAttribute(
-              'transform',
-              `translate(0, ${lift.toFixed(1)}) rotate(${lean.toFixed(1)})`
-            );
+            setAttr(dom.torsoG, 'transform', `translate(0, ${lift.toFixed(1)}) rotate(${lean.toFixed(1)})`);
             const bellScale = active ? 1 + 0.1 * intensity : 1;
-            dom.instrumentBodyG?.setAttribute(
-              'transform',
-              `translate(22, -28) rotate(-14) scale(${bellScale.toFixed(3)})`
-            );
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#E8E1D1');
-            dom.soundWavesG?.setAttribute('opacity', active ? (0.45 + intensity * 0.55).toFixed(2) : '0');
+            setAttr(dom.instrumentBodyG, 'transform', `translate(22, -28) rotate(-14) scale(${bellScale.toFixed(3)})`);
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#E8E1D1');
+            setAttr(dom.soundWavesG, 'opacity', active ? (0.45 + intensity * 0.55).toFixed(2) : '0');
           } else if (char.instrumentType === 'keys' || char.instrumentType === 'epiano' || char.instrumentType === 'vibraphone') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
             const headNod = active ? 4 * intensity : idleY;
-            dom.torsoG?.setAttribute(
+            setAttr(
+              dom.torsoG,
               'transform',
               `translate(0, ${(idleY * 0.7).toFixed(1)}) rotate(${(baseTilt * 0.5 + idleSway * 0.55).toFixed(1)})`
             );
-            dom.headG?.setAttribute(
+            setAttr(
+              dom.headG,
               'transform',
               `translate(0, ${(-34 + headNod * 0.5).toFixed(1)}) rotate(${((pitchNorm - 0.5) * 11 + idleSway * 0.6).toFixed(1)})`
             );
@@ -410,202 +1435,179 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
               const lTap = active && altHand ? tapY : 0;
               const rTap = active && !altHand ? tapY : 0;
               const baseY = char.instrumentType === 'vibraphone' ? -6 : 1;
-              dom.leftPawG.setAttribute('transform', `translate(${lx.toFixed(1)}, ${(baseY + lTap).toFixed(1)})`);
-              dom.rightPawG.setAttribute('transform', `translate(${rx.toFixed(1)}, ${(baseY + rTap).toFixed(1)})`);
+              setAttr(dom.leftPawG, 'transform', `translate(${lx.toFixed(1)}, ${(baseY + lTap).toFixed(1)})`);
+              setAttr(dom.rightPawG, 'transform', `translate(${rx.toFixed(1)}, ${(baseY + rTap).toFixed(1)})`);
             }
 
             if (dom.keyHighlight) {
-              dom.keyHighlight.setAttribute('x', (targetX - 7).toFixed(1));
-              dom.keyHighlight.setAttribute('fill', accent);
-              dom.keyHighlight.setAttribute('opacity', active ? '0.92' : '0');
+              setAttr(dom.keyHighlight, 'x', (targetX - 7).toFixed(1));
+              setAttr(dom.keyHighlight, 'fill', accent);
+              setAttr(dom.keyHighlight, 'opacity', active ? '0.92' : '0');
             }
           } else if (char.instrumentType === 'synth') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
             const headBounce = active ? 5.5 * intensity : idleY;
-            dom.torsoG?.setAttribute(
+            setAttr(
+              dom.torsoG,
               'transform',
               `translate(0, ${(idleY - (active ? 2.5 * intensity : 0)).toFixed(1)}) rotate(${(baseTilt * 0.6 + idleSway * 0.9).toFixed(1)})`
             );
-            dom.headG?.setAttribute(
+            setAttr(
+              dom.headG,
               'transform',
               `translate(0, ${(-34 + headBounce * 0.55).toFixed(1)}) rotate(${((pitchNorm - 0.5) * 14).toFixed(1)})`
             );
-            // Snap launchpad column (-30, -14, 2, 18)
             const padCols = [-30, -14, 2, 18];
             const colIdx = Math.min(3, Math.floor(pitchNorm * 4));
             const padX = padCols[colIdx];
             const altHand = (state?.triggerCount ?? 0) % 2 === 0;
             const tapY = active ? 4.5 * intensity : 0;
             if (dom.leftPawG && dom.rightPawG) {
-              dom.leftPawG.setAttribute('transform', `translate(${Math.min(padX + 4, -8).toFixed(1)}, ${(altHand ? tapY : 0).toFixed(1)})`);
-              dom.rightPawG.setAttribute('transform', `translate(${Math.max(padX + 8, 8).toFixed(1)}, ${(!altHand ? tapY : 0).toFixed(1)})`);
+              setAttr(dom.leftPawG, 'transform', `translate(${Math.min(padX + 4, -8).toFixed(1)}, ${(altHand ? tapY : 0).toFixed(1)})`);
+              setAttr(dom.rightPawG, 'transform', `translate(${Math.max(padX + 8, 8).toFixed(1)}, ${(!altHand ? tapY : 0).toFixed(1)})`);
             }
             if (dom.keyHighlight) {
-              dom.keyHighlight.setAttribute('x', String(padX));
-              dom.keyHighlight.setAttribute('fill', accent);
-              dom.keyHighlight.setAttribute('opacity', active ? '0.94' : '0');
+              setAttr(dom.keyHighlight, 'x', String(padX));
+              setAttr(dom.keyHighlight, 'fill', accent);
+              setAttr(dom.keyHighlight, 'opacity', active ? '0.94' : '0');
             }
           } else if (char.instrumentType === 'harp') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
             const stringX = -14 + pitchNorm * 30;
-            dom.torsoG?.setAttribute(
+            setAttr(
+              dom.torsoG,
               'transform',
               `translate(0, ${(idleY * 0.7).toFixed(1)}) rotate(${(baseTilt + idleSway * 0.8 + (active ? 2.5 : 0)).toFixed(1)})`
             );
             if (dom.leftPawG && dom.rightPawG) {
-              // Flowing arpeggio glissando locked to 1.5 cycles per beat
               const gliss = active ? Math.sin(beats * Math.PI * 3 + groovePhase * 3) * 5.5 : 0;
-              dom.leftPawG.setAttribute('transform', `translate(${(stringX - 6).toFixed(1)}, ${(2 + gliss).toFixed(1)})`);
-              dom.rightPawG.setAttribute('transform', `translate(${(stringX + 6).toFixed(1)}, ${(12 - gliss).toFixed(1)})`);
+              setAttr(dom.leftPawG, 'transform', `translate(${(stringX - 6).toFixed(1)}, ${(2 + gliss).toFixed(1)})`);
+              setAttr(dom.rightPawG, 'transform', `translate(${(stringX + 6).toFixed(1)}, ${(12 - gliss).toFixed(1)})`);
             }
             if (dom.keyHighlight) {
-              dom.keyHighlight.setAttribute('x', (stringX - 2).toFixed(1));
-              dom.keyHighlight.setAttribute('fill', accent);
-              dom.keyHighlight.setAttribute('opacity', active ? '0.88' : '0');
+              setAttr(dom.keyHighlight, 'x', (stringX - 2).toFixed(1));
+              setAttr(dom.keyHighlight, 'fill', accent);
+              setAttr(dom.keyHighlight, 'opacity', active ? '0.88' : '0');
             }
           } else if (char.instrumentType === 'violin') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
-            // Bowing locked strictly to musical BPM: lyrical half-note strokes on low/mid, brisk quarter-note strokes on high notes
             const bowCyclesPerBeat = 0.5 + pitchNorm * 0.75;
             const bowStroke = active
               ? Math.sin(beats * Math.PI * 2 * bowCyclesPerBeat + groovePhase * 6) * 16 * (0.55 + 0.45 * intensity)
               : 0;
             const lean = baseTilt + (active ? -3.5 * intensity + Math.sin(beats * Math.PI) * 2.2 : idleSway * 0.7);
-            dom.torsoG?.setAttribute(
+            setAttr(
+              dom.torsoG,
               'transform',
               `translate(0, ${(idleY - (active ? 2.5 * intensity : 0)).toFixed(1)}) rotate(${lean.toFixed(1)})`
             );
-            dom.headG?.setAttribute(
-              'transform',
-              `translate(0, -34) rotate(${(active ? -8 - intensity * 4 : -3).toFixed(1)})`
-            );
+            setAttr(dom.headG, 'transform', `translate(0, -34) rotate(${(active ? -8 - intensity * 4 : -3).toFixed(1)})`);
             const bx = -6 + bowStroke * Math.cos(0.84);
             const by = -6 + bowStroke * Math.sin(0.84);
-            dom.bowG?.setAttribute(
-              'transform',
-              `translate(${bx.toFixed(1)}, ${by.toFixed(1)}) rotate(${(48 + bowStroke * 0.25).toFixed(1)})`
-            );
-            dom.leftPawG?.setAttribute('transform', `translate(${(-34 + pitchNorm * 16).toFixed(1)}, 3)`);
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#C96F36');
+            setAttr(dom.bowG, 'transform', `translate(${bx.toFixed(1)}, ${by.toFixed(1)}) rotate(${(48 + bowStroke * 0.25).toFixed(1)})`);
+            setAttr(dom.leftPawG, 'transform', `translate(${(-34 + pitchNorm * 16).toFixed(1)}, 3)`);
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#C96F36');
           } else if (char.instrumentType === 'cello') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
-            // Broad cello bowing locked to musical BPM (0.35..0.8 cycles per beat)
             const celloCyclesPerBeat = 0.35 + pitchNorm * 0.45;
             const bowStroke = active
               ? Math.sin(beats * Math.PI * 2 * celloCyclesPerBeat + groovePhase * 6) * 22 * (0.55 + 0.45 * intensity)
               : 0;
             const breathe = active ? -3 * intensity : idleY;
-            dom.torsoG?.setAttribute(
+            setAttr(
+              dom.torsoG,
               'transform',
               `translate(0, ${breathe.toFixed(1)}) rotate(${(baseTilt + (active ? 3 * intensity : idleSway * 0.6)).toFixed(1)})`
             );
-            dom.headG?.setAttribute(
-              'transform',
-              `translate(0, -34) rotate(${(active ? 7 * intensity : 2).toFixed(1)})`
-            );
+            setAttr(dom.headG, 'transform', `translate(0, -34) rotate(${(active ? 7 * intensity : 2).toFixed(1)})`);
             const pulse = active ? 1 + 0.035 * intensity : 1;
-            dom.instrumentBodyG?.setAttribute('transform', `scale(${pulse.toFixed(3)})`);
-            dom.bowG?.setAttribute(
+            setAttr(dom.instrumentBodyG, 'transform', `scale(${pulse.toFixed(3)})`);
+            setAttr(
+              dom.bowG,
               'transform',
               `translate(${(8 + bowStroke).toFixed(1)}, ${(17 + bowStroke * -0.14).toFixed(1)}) rotate(${(-8 + bowStroke * 0.15).toFixed(1)})`
             );
-            dom.leftPawG?.setAttribute('transform', `translate(-8, ${(-34 + pitchNorm * 26).toFixed(1)})`);
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#C46630');
+            setAttr(dom.leftPawG, 'transform', `translate(-8, ${(-34 + pitchNorm * 26).toFixed(1)})`);
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#C46630');
           } else if (char.instrumentType === 'guitar') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
             const pulse = active ? 1 + 0.055 * intensity : 1;
             const grooveRot = baseTilt + (active ? -4.5 * intensity + Math.sin(beats * Math.PI) * 2.4 : idleSway);
-            dom.torsoG?.setAttribute(
+            setAttr(
+              dom.torsoG,
               'transform',
               `translate(0, ${(idleY - (active ? 3 * intensity : 0)).toFixed(1)}) rotate(${grooveRot.toFixed(1)})`
             );
-            dom.instrumentBodyG?.setAttribute(
-              'transform',
-              `translate(6, 13) scale(${pulse.toFixed(3)})`
-            );
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#D97A42');
+            setAttr(dom.instrumentBodyG, 'transform', `translate(6, 13) scale(${pulse.toFixed(3)})`);
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#D97A42');
             const neckDist = 14 + pitchNorm * 36;
-            dom.leftPawG?.setAttribute(
+            setAttr(
+              dom.leftPawG,
               'transform',
               `translate(${(neckDist * Math.cos(-0.38)).toFixed(1)}, ${(neckDist * Math.sin(-0.38)).toFixed(1)})`
             );
-            // Rhythmic eighth-note guitar strumming locked to BPM
             const strumArc = active ? Math.sin(beats * Math.PI * 4 + (state?.triggerCount ?? 0) * 1.1) * 7 * intensity : 0;
-            dom.rightPawG?.setAttribute('transform', `translate(${(-8 + strumArc * 0.35).toFixed(1)}, ${(12 + strumArc).toFixed(1)})`);
+            setAttr(dom.rightPawG, 'transform', `translate(${(-8 + strumArc * 0.35).toFixed(1)}, ${(12 + strumArc).toFixed(1)})`);
           } else if (char.instrumentType === 'vocal') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
             const singLift = active ? -4.5 * intensity : idleY;
             const headTilt = active ? -5 - pitchNorm * 7 : idleSway * 0.7;
-            dom.torsoG?.setAttribute(
+            setAttr(
+              dom.torsoG,
               'transform',
               `translate(0, ${singLift.toFixed(1)}) rotate(${(baseTilt + (active ? -2.5 * intensity : idleSway * 0.8)).toFixed(1)})`
             );
-            dom.headG?.setAttribute('transform', `translate(0, -34) rotate(${headTilt.toFixed(1)})`);
+            setAttr(dom.headG, 'transform', `translate(0, -34) rotate(${headTilt.toFixed(1)})`);
             if (dom.vocalMouth) {
               const openRy = active ? 2.6 + intensity * 3.8 : 0.2;
-              dom.vocalMouth.setAttribute('ry', openRy.toFixed(2));
-              dom.vocalMouth.setAttribute('opacity', active ? '0.95' : '0');
+              setAttr(dom.vocalMouth, 'ry', openRy.toFixed(2));
+              setAttr(dom.vocalMouth, 'opacity', active ? '0.95' : '0');
             }
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#EAE4D7');
-            dom.soundWavesG?.setAttribute('opacity', active ? (0.45 + intensity * 0.55).toFixed(2) : '0');
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#EAE4D7');
+            setAttr(dom.soundWavesG, 'opacity', active ? (0.45 + intensity * 0.55).toFixed(2) : '0');
           } else if (char.instrumentType === 'sax') {
             const lean = baseTilt + (active ? -9.5 * intensity : idleSway);
             const lift = active ? -4.5 * intensity : idleY;
-            dom.torsoG?.setAttribute(
-              'transform',
-              `translate(0, ${lift.toFixed(1)}) rotate(${lean.toFixed(1)})`
-            );
+            setAttr(dom.torsoG, 'transform', `translate(0, ${lift.toFixed(1)}) rotate(${lean.toFixed(1)})`);
             const bellScale = active ? 1 + 0.08 * intensity : 1;
-            dom.instrumentBodyG?.setAttribute(
-              'transform',
-              `translate(8, -20) scale(${bellScale.toFixed(3)})`
-            );
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#E5B031');
-            dom.soundWavesG?.setAttribute('opacity', active ? (0.45 + intensity * 0.55).toFixed(2) : '0');
+            setAttr(dom.instrumentBodyG, 'transform', `translate(8, -20) scale(${bellScale.toFixed(3)})`);
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#E5B031');
+            setAttr(dom.soundWavesG, 'opacity', active ? (0.45 + intensity * 0.55).toFixed(2) : '0');
           } else if (char.instrumentType === 'woodwind') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
             const sway = baseTilt + (active ? Math.sin(beats * Math.PI) * 4.5 * intensity : idleSway);
-            dom.torsoG?.setAttribute(
+            setAttr(
+              dom.torsoG,
               'transform',
               `translate(0, ${(idleY - (active ? 2.5 * intensity : 0)).toFixed(1)}) rotate(${sway.toFixed(1)})`
             );
             const flutter = active ? Math.sin(beats * Math.PI * 8) * 2.2 : 0;
-            dom.leftPawG?.setAttribute('transform', `translate(18, ${(4 + flutter).toFixed(1)})`);
-            dom.rightPawG?.setAttribute('transform', `translate(44, ${(4 - flutter + (pitchNorm - 0.5) * 2).toFixed(1)})`);
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#E8EDF2');
-            dom.soundWavesG?.setAttribute('opacity', active ? (0.4 + intensity * 0.6).toFixed(2) : '0');
+            setAttr(dom.leftPawG, 'transform', `translate(18, ${(4 + flutter).toFixed(1)})`);
+            setAttr(dom.rightPawG, 'transform', `translate(44, ${(4 - flutter + (pitchNorm - 0.5) * 2).toFixed(1)})`);
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#E8EDF2');
+            setAttr(dom.soundWavesG, 'opacity', active ? (0.4 + intensity * 0.6).toFixed(2) : '0');
           } else if (char.instrumentType === 'percussion') {
             const bounce = active ? -5.5 * intensity : idleY;
-            // Eighth-note tambourine & maraca shake strictly synced to BPM
             const shakeL = active ? Math.sin(beats * Math.PI * 4) * 24 * intensity : 0;
             const shakeR = active ? Math.cos(beats * Math.PI * 4) * 22 * intensity : 0;
-            dom.torsoG?.setAttribute(
-              'transform',
-              `translate(0, ${bounce.toFixed(1)}) rotate(${(baseTilt + idleSway * 1.1).toFixed(1)})`
-            );
-            dom.leftPawG?.setAttribute('transform', `translate(-32, -4) rotate(${shakeL.toFixed(1)})`);
-            dom.rightPawG?.setAttribute('transform', `translate(34, -6) rotate(${shakeR.toFixed(1)})`);
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#E8DFCE');
-            dom.soundWavesG?.setAttribute('opacity', active ? (0.45 + intensity * 0.55).toFixed(2) : '0');
+            setAttr(dom.torsoG, 'transform', `translate(0, ${bounce.toFixed(1)}) rotate(${(baseTilt + idleSway * 1.1).toFixed(1)})`);
+            setAttr(dom.leftPawG, 'transform', `translate(-32, -4) rotate(${shakeL.toFixed(1)})`);
+            setAttr(dom.rightPawG, 'transform', `translate(34, -6) rotate(${shakeR.toFixed(1)})`);
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#E8DFCE');
+            setAttr(dom.soundWavesG, 'opacity', active ? (0.45 + intensity * 0.55).toFixed(2) : '0');
           } else if (char.instrumentType === 'bass') {
             const pitchNorm = state?.normalizedPitch ?? 0.5;
             const pulse = active ? 1 + 0.055 * intensity : 1;
             const grooveRot = baseTilt + (active ? -3.5 * intensity : idleSway * 1.1);
-            dom.torsoG?.setAttribute(
-              'transform',
-              `translate(0, ${idleY.toFixed(1)}) rotate(${grooveRot.toFixed(1)})`
-            );
-            dom.instrumentBodyG?.setAttribute(
-              'transform',
-              `translate(8, 12) scale(${pulse.toFixed(3)})`
-            );
-            dom.instrumentAccent?.setAttribute('fill', active ? accent : '#DDD6C7');
+            setAttr(dom.torsoG, 'transform', `translate(0, ${idleY.toFixed(1)}) rotate(${grooveRot.toFixed(1)})`);
+            setAttr(dom.instrumentBodyG, 'transform', `translate(8, 12) scale(${pulse.toFixed(3)})`);
+            setAttr(dom.instrumentAccent, 'fill', active ? accent : '#DDD6C7');
             const neckDist = 18 + pitchNorm * 40;
             const fx = neckDist * Math.cos(-0.49);
             const fy = neckDist * Math.sin(-0.49);
-            dom.leftPawG?.setAttribute('transform', `translate(${fx.toFixed(1)}, ${fy.toFixed(1)})`);
+            setAttr(dom.leftPawG, 'transform', `translate(${fx.toFixed(1)}, ${fy.toFixed(1)})`);
             const pluckY = active ? 14 + Math.sin(beats * Math.PI * 4) * 3.5 : 14;
-            dom.rightPawG?.setAttribute('transform', `translate(-14, ${pluckY.toFixed(1)})`);
+            setAttr(dom.rightPawG, 'transform', `translate(-14, ${pluckY.toFixed(1)})`);
           } else if (char.instrumentType === 'drums') {
             const dtMap = state?.drumTriggers ?? { KK: -10, SN: -10, TM: -10, HH: -10, CY: -10 };
             const kkDur = Math.max(0.1, Math.min(0.28, songSecPerBeat * 0.36));
@@ -623,44 +1625,44 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
 
             const bounce = -(kkPulse * 5.5 + snPulse * 3);
             const rock = (snPulse - cyPulse) * 2.8 + idleSway * 0.5;
-            dom.torsoG?.setAttribute('transform', `translate(0, ${bounce.toFixed(1)}) rotate(${rock.toFixed(1)})`);
+            setAttr(dom.torsoG, 'transform', `translate(0, ${bounce.toFixed(1)}) rotate(${rock.toFixed(1)})`);
 
             const kickScale = 1 + kkPulse * 0.1;
-            dom.kickDrumG?.setAttribute('transform', `translate(0, 32) scale(${kickScale.toFixed(3)})`);
+            setAttr(dom.kickDrumG, 'transform', `translate(0, 32) scale(${kickScale.toFixed(3)})`);
             if (dom.kickFace && dom.kickPawG) {
-              dom.kickFace.setAttribute('fill', kkPulse > 0.15 ? accent : '#FAF6EE');
-              dom.kickPawG.setAttribute('fill', kkPulse > 0.15 ? '#FAF6EE' : accent);
+              setAttr(dom.kickFace, 'fill', kkPulse > 0.15 ? accent : '#FAF6EE');
+              setAttr(dom.kickPawG, 'fill', kkPulse > 0.15 ? '#FAF6EE' : accent);
             }
 
-            dom.snareG?.setAttribute('transform', `translate(-62, ${(20 + snPulse * 3.5).toFixed(1)})`);
-            dom.snareFace?.setAttribute('fill', snPulse > 0.15 ? accent : '#FAF6EE');
+            setAttr(dom.snareG, 'transform', `translate(-62, ${(20 + snPulse * 3.5).toFixed(1)})`);
+            setAttr(dom.snareFace, 'fill', snPulse > 0.15 ? accent : '#FAF6EE');
 
-            dom.tomG?.setAttribute('transform', `translate(-22, ${(-4 + tmPulse * 3.5).toFixed(1)})`);
-            dom.tomFace?.setAttribute('fill', tmPulse > 0.15 ? accent : '#DDD6C7');
+            setAttr(dom.tomG, 'transform', `translate(-22, ${(-4 + tmPulse * 3.5).toFixed(1)})`);
+            setAttr(dom.tomFace, 'fill', tmPulse > 0.15 ? accent : '#DDD6C7');
 
-            dom.hhG?.setAttribute('transform', `translate(-78, -14) rotate(${(hhPulse * -10).toFixed(1)})`);
-            dom.cyG?.setAttribute('transform', `translate(80, -24) rotate(${(Math.sin(beats * Math.PI * 8) * cyPulse * 14).toFixed(1)})`);
+            setAttr(dom.hhG, 'transform', `translate(-78, -14) rotate(${(hhPulse * -10).toFixed(1)})`);
+            setAttr(dom.cyG, 'transform', `translate(80, -24) rotate(${(Math.sin(beats * Math.PI * 8) * cyPulse * 14).toFixed(1)})`);
 
             const leftAngle = -(snPulse * 28 + hhPulse * 22 + tmPulse * 18);
             const rightAngle = cyPulse * 30 + tmPulse * 20 + kkPulse * 10;
-            dom.leftStickG?.setAttribute('transform', `translate(-26, -12) rotate(${leftAngle.toFixed(1)})`);
-            dom.rightStickG?.setAttribute('transform', `translate(26, -12) rotate(${rightAngle.toFixed(1)})`);
+            setAttr(dom.leftStickG, 'transform', `translate(-26, -12) rotate(${leftAngle.toFixed(1)})`);
+            setAttr(dom.rightStickG, 'transform', `translate(26, -12) rotate(${rightAngle.toFixed(1)})`);
 
             if (dom.bubbleG && dom.bubbleText) {
               const sinceKick = t - dtMap.KK;
-              if (sinceKick >= 0 && sinceKick < bubbleDur) {
+              if (isPlaying && sinceKick >= 0 && sinceKick < bubbleDur) {
                 const progress = sinceKick / bubbleDur;
                 const op = Math.max(0, 1 - progress);
                 const lift = -78 - progress * 14;
-                dom.bubbleG.setAttribute('opacity', op.toFixed(2));
-                dom.bubbleG.setAttribute('transform', `translate(56, ${lift.toFixed(1)})`);
+                setAttr(dom.bubbleG, 'opacity', op.toFixed(2));
+                setAttr(dom.bubbleG, 'transform', `translate(56, ${lift.toFixed(1)})`);
                 const words = char.species === 'cat' ? CAT_SOUNDS : DOG_SOUNDS;
                 const word = words[Math.floor(Math.abs(dtMap.KK * 10)) % words.length];
                 if (dom.bubbleText.textContent !== word) {
                   dom.bubbleText.textContent = word;
                 }
               } else {
-                dom.bubbleG.setAttribute('opacity', '0');
+                setAttr(dom.bubbleG, 'opacity', '0');
               }
             }
           }
@@ -690,9 +1692,6 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
       return (
         <g
           key={i}
-          ref={(el) => {
-            audienceRefs.current[i] = el;
-          }}
           transform={`translate(${m.x}, ${m.baseY}) rotate(${m.tilt}) scale(${m.scale})`}
         >
           {/* Optional raised cheering paws behind/beside head */}
@@ -854,10 +1853,34 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
     const emblemY = stageLayout.rowCount === 4 ? 26 : 70;
 
     return (
-      <div ref={wrapRef} className="stage-svg-wrap">
+      <div
+        ref={wrapRef}
+        className="stage-svg-wrap"
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerUp}
+        onClickCapture={handleStageClickCapture}
+      >
+        {pinchZoomDisplay > 1.04 && (
+          <div className="stage-zoom-badge transient" aria-hidden="true">
+            {pinchZoomDisplay.toFixed(1)}×
+          </div>
+        )}
+
+        {/* Theatrical Curved Bauhaus Stage Curtains (wider arc at bottom, narrower at top) */}
+        {curtainPhase !== 'idle' && (
+          <StageCurtains
+            phase={curtainPhase}
+            accentPrimary={theme.primary}
+            accentSecondary={theme.secondary}
+            accentTertiary={theme.tertiary}
+            songTitle={songTitle}
+          />
+        )}
         <svg
           ref={svgRef}
-          viewBox={targetViewBox.join(' ')}
+          viewBox={initialViewBoxRef.current.join(' ')}
           preserveAspectRatio="xMidYMax meet"
           className="band-stage-svg"
           role="img"
@@ -954,14 +1977,139 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
           <line x1="-900" y1={horizonY} x2="1980" y2={horizonY} stroke="#BDB29F" strokeWidth="1.6" opacity="0.8" />
           <line x1="-900" y1={horizonY + 6} x2="1980" y2={horizonY + 6} stroke="#FFFBF0" strokeWidth="1.2" opacity="0.55" />
 
-          {/* Crisp Bauhaus backdrop graphics inside the lit zone */}
-          <circle cx="540" cy="260" r="172" fill="none" stroke="#DFD5C2" strokeWidth="2" opacity="0.65" />
-          <line x1="540" y1="-200" x2="540" y2="456" stroke="#DBD1BD" strokeWidth="1.4" opacity="0.32" />
+          {/* === BPM-SYNCED BAUHAUS KINETIC BACKDROP (themed color blocks, rings & geometric lines) === */}
+          <g className="bauhaus-kinetic-backdrop" pointerEvents="none">
+            {/* Subtle structural center hairline */}
+            <line x1="540" y1="-200" x2="540" y2="456" stroke="#DBD1BD" strokeWidth="1.4" opacity="0.32" />
 
-          {/* Bauhaus Primary Corner Emblem on Stage Backdrop */}
-          <rect x={emblemX} y={emblemY} width="14" height="14" rx="2" fill="#E04328" />
-          <circle cx={emblemX + 28} cy={emblemY + 7} r="7" fill="#1B4FA0" />
-          <polygon points={`${emblemX + 48},${emblemY} ${emblemX + 57},${emblemY + 14} ${emblemX + 39},${emblemY + 14}`} fill="#DFA31A" />
+            {/* Sweeping Kandinsky diagonal rhythm lines (4-beat phrase glide) */}
+            <g ref={bgDiagLinesRef} opacity="0.32">
+              <line x1="155" y1="26" x2="430" y2="215" stroke={theme.primary} strokeWidth="2.4" opacity="0.65" />
+              <line x1="175" y1="16" x2="450" y2="205" stroke="#171717" strokeWidth="1.2" opacity="0.35" />
+              <line x1="925" y1="26" x2="650" y2="215" stroke={theme.secondary} strokeWidth="2.4" opacity="0.65" />
+              <line x1="905" y1="16" x2="630" y2="205" stroke="#171717" strokeWidth="1.2" opacity="0.35" />
+              <circle cx="318" cy="138" r="5" fill={theme.tertiary} stroke="#171717" strokeWidth="1.4" opacity="0.85" />
+              <circle cx="762" cy="138" r="5" fill={theme.primary} stroke="#171717" strokeWidth="1.4" opacity="0.85" />
+            </g>
+
+            {/* Center kinetic Bauhaus concentric ring & orbital dot (rotates + pulses on beat) */}
+            <g ref={bgRingRef} transform="translate(540, 232)">
+              <circle
+                cx="0"
+                cy="0"
+                r="168"
+                fill="none"
+                stroke={theme.primary}
+                strokeWidth="3"
+                strokeDasharray="124 32 48 28"
+                opacity="0.28"
+              />
+              <circle
+                cx="0"
+                cy="0"
+                r="134"
+                fill="none"
+                stroke={theme.secondary}
+                strokeWidth="2"
+                strokeDasharray="88 42 22 36"
+                opacity="0.24"
+              />
+              <circle
+                cx="0"
+                cy="0"
+                r="98"
+                fill="none"
+                stroke={theme.tertiary}
+                strokeWidth="1.6"
+                strokeDasharray="44 26"
+                opacity="0.28"
+              />
+              <circle cx="168" cy="0" r="6.5" fill={theme.primary} stroke="#171717" strokeWidth="1.5" opacity="0.58" />
+              <rect x="-174" y="-5.5" width="11" height="11" fill={theme.tertiary} stroke="#171717" strokeWidth="1.4" opacity="0.55" />
+            </g>
+
+            {/* Left Bauhaus geometric composition (square + circle + crosshair, 2-beat groove) */}
+            <g ref={bgLeftBlockRef} transform="translate(248, 116)">
+              <rect
+                x="-26"
+                y="-24"
+                width="44"
+                height="44"
+                fill={theme.primary}
+                stroke="#171717"
+                strokeWidth="1.6"
+                opacity="0.24"
+              />
+              <circle cx="18" cy="14" r="19" fill={theme.tertiary} opacity="0.3" />
+              <line x1="-42" y1="6" x2="48" y2="6" stroke="#171717" strokeWidth="1.4" opacity="0.22" />
+              <line x1="-4" y1="-36" x2="-4" y2="38" stroke="#171717" strokeWidth="1.4" opacity="0.22" />
+            </g>
+
+            {/* Right Bauhaus geometric composition (triangle + parallel bars + dot, counter-phase) */}
+            <g ref={bgRightGeoRef} transform="translate(832, 118)">
+              <polygon
+                points="0,-28 28,22 -28,22"
+                fill={theme.secondary}
+                stroke="#171717"
+                strokeWidth="1.6"
+                opacity="0.24"
+              />
+              <rect x="-34" y="28" width="68" height="4.5" fill={theme.primary} opacity="0.32" />
+              <rect x="-24" y="36" width="48" height="3" fill="#171717" opacity="0.2" />
+              <circle cx="24" cy="-16" r="8" fill={theme.tertiary} stroke="#171717" strokeWidth="1.4" opacity="0.46" />
+            </g>
+
+            {/* 5 Architectural Horizon Rhythm Bars rising from stage horizon line */}
+            {BG_BAR_XS.map((bx, i) => {
+              const barColor =
+                i % 3 === 0 ? theme.primary : i % 3 === 1 ? theme.tertiary : theme.secondary;
+              return (
+                <rect
+                  key={bx}
+                  ref={(el) => {
+                    bgBarRefs.current[i] = el;
+                  }}
+                  x="-11"
+                  y="-64"
+                  width="22"
+                  height="64"
+                  fill={barColor}
+                  stroke="#171717"
+                  strokeWidth="1.2"
+                  opacity={i === 2 ? 0.24 : 0.2}
+                  transform={`translate(${bx}, ${horizonY}) scale(1, 0.52)`}
+                />
+              );
+            })}
+
+            {/* Widescreen flanking Bauhaus wing accents (desktop visual balance) */}
+            <g ref={bgOuterLeftRef} transform="translate(74, 204)">
+              <path
+                d="M -38,-48 L 16,-48 A 48,48 0 0 1 16,48 L -38,48 Z"
+                fill={theme.secondary}
+                opacity="0.22"
+              />
+              <line x1="-22" y1="-64" x2="-22" y2="68" stroke={theme.primary} strokeWidth="2.4" opacity="0.32" />
+              <circle cx="16" cy="-48" r="7" fill={theme.tertiary} opacity="0.44" />
+            </g>
+            <g ref={bgOuterRightRef} transform="translate(1006, 198)">
+              <rect
+                x="-24"
+                y="-52"
+                width="48"
+                height="96"
+                fill={theme.primary}
+                opacity="0.2"
+              />
+              <circle cx="-18" cy="36" r="22" fill={theme.tertiary} opacity="0.26" />
+              <line x1="28" y1="-66" x2="28" y2="64" stroke={theme.secondary} strokeWidth="2.4" opacity="0.32" />
+            </g>
+          </g>
+
+          {/* Bauhaus Primary Corner Emblem on Stage Backdrop (follows active theme palette) */}
+          <rect x={emblemX} y={emblemY} width="14" height="14" rx="2" fill={theme.primary} />
+          <circle cx={emblemX + 28} cy={emblemY + 7} r="7" fill={theme.secondary} />
+          <polygon points={`${emblemX + 48},${emblemY} ${emblemX + 57},${emblemY + 14} ${emblemX + 39},${emblemY + 14}`} fill={theme.tertiary} />
 
           {/* Stage Overhead Truss Lamps (snug above performers with reduced top gap) */}
           {lampXs.map((lx) => (
@@ -1093,11 +2241,20 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
           {/* Soft footlight spill onto top edge of audience pit */}
           <ellipse cx="540" cy="466" rx="490" ry="20" fill="#FFECC4" opacity="0.11" />
 
-          {/* === 2-LAYER UNALIGNED, LIVELY CROWD WITH FULL BODIES IN LOW LIGHT === */}
+          {/* === 3-LAYER UNALIGNED CROWD IN 6 BPM-SYNCED WAVE CLUSTERS === */}
           <g className="stage-audience">
             {/* Solid dark-gray crowd-body base band so zero empty gap ever peeks at bottom */}
             <rect x="-900" y="556" width="2880" height="480" fill="#4B4844" />
-            {AUDIENCE_MEMBERS.map((m, i) => renderAudienceMember(m, i))}
+            {AUDIENCE_CLUSTERS.map((cluster, cIdx) => (
+              <g
+                key={cluster.key}
+                ref={(el) => {
+                  audienceClusterRefs.current[cIdx] = el;
+                }}
+              >
+                {cluster.members.map(({ m, origIdx }) => renderAudienceMember(m, origIdx))}
+              </g>
+            ))}
           </g>
 
           {/* Subtle low-light shadow veil over audience bottom for concert-hall depth */}
@@ -1113,6 +2270,6 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
       </div>
     );
   }
-);
+));
 
 BandStage.displayName = 'BandStage';

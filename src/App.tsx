@@ -9,6 +9,9 @@ import {
   Music,
   SlidersHorizontal,
   ChevronDown,
+  ZoomIn,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   AccessoryType,
@@ -56,8 +59,16 @@ import {
   PianoRollHandle,
 } from './components/PianoRollCanvas';
 import { ConfigPanel } from './components/ConfigPanel';
-import { MobileTopbarPanel, SongPickerMenu, SoundbankMenu } from './components/TopbarMenus';
+import { MobileTopbarPanel, SongPickerMenu } from './components/TopbarMenus';
 import { MidiLibraryModal } from './components/MidiLibraryModal';
+import { WelcomeScreen } from './components/WelcomeScreen';
+import { usePresence } from './hooks/usePresence';
+import {
+  Language,
+  loadSavedLanguage,
+  saveLanguage,
+  TRANSLATIONS,
+} from './i18n/translations';
 
 const STORAGE_KEY_LOOKS = 'bauhaus-midi-band-looks-v2';
 const STORAGE_KEY_ACCENT = 'bauhaus-midi-band-accent-v1';
@@ -179,16 +190,76 @@ export function App() {
 
   const [accentMode, setAccentMode] = useState<ThemeAccentMode>(loadSavedAccent);
   const [soundbank, setSoundbank] = useState<SoundbankStyle>(loadSavedSoundbank);
+  const [lang, setLang] = useState<Language>(loadSavedLanguage);
+  const [showWelcome, setShowWelcome] = useState<boolean>(true);
+  const showWelcomeRef = useRef<boolean>(showWelcome);
+  showWelcomeRef.current = showWelcome;
+  const [openingSeq, setOpeningSeq] = useState<number>(0);
+  const [autoFocusEnabled, setAutoFocusEnabled] = useState<boolean>(true);
+  const [toastMsg, setToastMsg] = useState<string>('');
+  const [toastOpen, setToastOpen] = useState<boolean>(false);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastPresence = usePresence(toastOpen, 220);
+  const drawerBackdropPresence = usePresence(drawerOpen, 220);
   const [autoFitRange, setAutoFitRange] = useState(true);
   const [rollZoom, setRollZoom] = useState(1.0);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [loop, setLoop] = useState(true);
   const [masterVolume, setMasterVolume] = useState(0.82);
 
+  const t = TRANSLATIONS[lang];
+  const langRef = useRef<Language>(lang);
+  langRef.current = lang;
+
   const charactersRef = useRef(characters);
   charactersRef.current = characters;
   const lookPrefsRef = useRef(lookPrefs);
   lookPrefsRef.current = lookPrefs;
+
+  // Sync language preference to localStorage & document metadata
+  useEffect(() => {
+    saveLanguage(lang);
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.title = TRANSLATIONS[lang].docTitle;
+  }, [lang]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((message: string) => {
+    setToastMsg(message);
+    setToastOpen(true);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastOpen(false);
+      toastTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const handleToggleAutoFocus = useCallback(() => {
+    setAutoFocusEnabled((prev) => {
+      const next = !prev;
+      const dict = TRANSLATIONS[langRef.current];
+      showToast(next ? dict.focusToastOn : dict.focusToastOff);
+      return next;
+    });
+  }, [showToast]);
+
+  const handleStartFromWelcome = useCallback(() => {
+    setShowWelcome(false);
+    // Unlock Web Audio cleanly inside the user gesture & open stage curtains with camera push-in
+    void engineRef.current?.ensureAudioReady();
+    window.setTimeout(() => {
+      setOpeningSeq((n) => n + 1);
+    }, 90);
+  }, []);
 
   // Persist customized look preferences & accent mode to localStorage
   useEffect(() => {
@@ -230,6 +301,9 @@ export function App() {
     setStageRatio(getAdaptiveStageRatio(nextChars.length, isMobile));
     engineRef.current?.loadSong(parsed, parsed.tracks);
     rollRef.current?.clearParticles();
+    if (!showWelcomeRef.current) {
+      setOpeningSeq((n) => n + 1);
+    }
   }, []);
 
   const updateSongItemMeta = useCallback(
@@ -267,7 +341,7 @@ export function App() {
         return;
       }
 
-      setLoadingText(`正在加载 ${item.title}...`);
+      setLoadingText(TRANSLATIONS[langRef.current].loadingMidi(item.title));
       updateSongItemMeta(item.id, { status: 'parsing' });
       try {
         const parsed = await loadOrParseLibrarySong(item);
@@ -281,7 +355,11 @@ export function App() {
         applyParsedSong(parsed);
       } catch (err) {
         updateSongItemMeta(item.id, { status: 'error' });
-        setErrorMsg(`无法加载 MIDI 文件：${err instanceof Error ? err.message : String(err)}`);
+        setErrorMsg(
+          TRANSLATIONS[langRef.current].loadMidiFail(
+            err instanceof Error ? err.message : String(err)
+          )
+        );
       } finally {
         setLoadingText('');
       }
@@ -379,7 +457,7 @@ export function App() {
     async (files: FileList | File[], folderPath: string) => {
       const list = Array.from(files).filter((f) => /\.mid(i)?$/i.test(f.name));
       if (list.length === 0) {
-        setLibraryError('请选择 .mid 或 .midi 格式文件');
+        setLibraryError(TRANSLATIONS[langRef.current].selectMidiFilesErr);
         return;
       }
       setLibraryError(null);
@@ -405,7 +483,9 @@ export function App() {
           applyParsedSong(lastUploaded.parsed);
         }
       } catch (err) {
-        setLibraryError(err instanceof Error ? err.message : '上传失败');
+        setLibraryError(
+          err instanceof Error ? err.message : TRANSLATIONS[langRef.current].uploadFailed
+        );
       } finally {
         setIsUploadingToCloud(false);
       }
@@ -470,6 +550,9 @@ export function App() {
   useEffect(() => {
     let rafId = 0;
     let lastPerf = performance.now();
+    let lastHudTimeText = '';
+    let lastHudBpmText = '';
+    let lastProgressRatio = -1;
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastPerf) / 1000));
@@ -479,20 +562,34 @@ export function App() {
       if (engine) {
         const snapshot = engine.getPlaybackSnapshot(charactersRef.current);
 
-        // Update Canvas Piano Roll & SVG Stage in exact lockstep
+        // Update Canvas Piano Roll & SVG Stage in exact lockstep (both early-exit at 0% cost when paused & settled)
         rollRef.current?.drawFrame(snapshot, dt);
         stageRef.current?.updateFrame(snapshot);
 
-        // Update HUD telemetry directly on DOM nodes
+        // Update HUD telemetry directly on DOM nodes ONLY when values actually change (zero layout reflow!)
         if (hudTimeRef.current) {
-          hudTimeRef.current.textContent = formatTimecode(snapshot.currentTime);
+          const nextTime = formatTimecode(snapshot.currentTime);
+          if (nextTime !== lastHudTimeText) {
+            lastHudTimeText = nextTime;
+            hudTimeRef.current.textContent = nextTime;
+          }
         }
         if (hudBpmRef.current) {
-          hudBpmRef.current.textContent = `${Math.round(snapshot.bpm * engine.getPlaybackRate())} bpm`;
+          const nextBpm = `${Math.round(snapshot.bpm * engine.getPlaybackRate())} bpm`;
+          if (nextBpm !== lastHudBpmText) {
+            lastHudBpmText = nextBpm;
+            hudBpmRef.current.textContent = nextBpm;
+          }
         }
         if (progressFillRef.current) {
-          const pct = snapshot.duration > 0 ? (snapshot.currentTime / snapshot.duration) * 100 : 0;
-          progressFillRef.current.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+          const ratio =
+            snapshot.duration > 0
+              ? Math.max(0, Math.min(1, snapshot.currentTime / snapshot.duration))
+              : 0;
+          if (Math.abs(ratio - lastProgressRatio) > 0.0004) {
+            lastProgressRatio = ratio;
+            progressFillRef.current.style.transform = `scaleX(${ratio.toFixed(4)})`;
+          }
         }
       }
 
@@ -594,7 +691,7 @@ export function App() {
   const handleMidiFile = useCallback(
     async (file: File) => {
       if (!file.name.toLowerCase().endsWith('.mid') && !file.name.toLowerCase().endsWith('.midi')) {
-        setErrorMsg('请上传 .mid 或 .midi 格式的乐谱文件');
+        setErrorMsg(TRANSLATIONS[langRef.current].invalidMidiErr);
         return;
       }
       const cacheKey = `upload:${file.name}:${file.size}:${file.lastModified}`;
@@ -607,7 +704,7 @@ export function App() {
         return;
       }
 
-      setLoadingText(`正在解析 ${file.name}...`);
+      setLoadingText(TRANSLATIONS[langRef.current].parsingMidi(file.name));
       try {
         const buf = await file.arrayBuffer();
         const parsed = parseMidiBuffer(buf, file.name, itemId);
@@ -635,7 +732,11 @@ export function App() {
         setSelectedSongId(itemId);
         applyParsedSong(parsed);
       } catch (err) {
-        setErrorMsg(`MIDI 解析失败：${err instanceof Error ? err.message : String(err)}`);
+        setErrorMsg(
+          TRANSLATIONS[langRef.current].parseMidiFail(
+            err instanceof Error ? err.message : String(err)
+          )
+        );
       } finally {
         setLoadingText('');
       }
@@ -767,6 +868,37 @@ export function App() {
     }
   }, [isResizingSplit]);
 
+  const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
+
+  const handleSelectStageCharacter = useCallback((id: string | null) => {
+    setSelectedCharacterId(id);
+    if (id && window.innerWidth > 980) {
+      setDrawerOpen(true);
+    }
+  }, []);
+
+  const handleToggleAutoFitRange = useCallback(() => {
+    setAutoFitRange((v) => !v);
+  }, []);
+
+  const handleChangePlaybackRate = useCallback((rate: number) => {
+    setPlaybackRate(rate);
+    engineRef.current?.setPlaybackRate(rate);
+  }, []);
+
+  const handleToggleLoop = useCallback(() => {
+    setLoop((prev) => {
+      const next = !prev;
+      engineRef.current?.setLoop(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeMasterVolume = useCallback((vol: number) => {
+    setMasterVolume(vol);
+    engineRef.current?.setMasterVolume(vol);
+  }, []);
+
   const catCount = characters.filter((c) => c.species === 'cat').length;
   const dogCount = characters.length - catCount;
   const accentColor = ACCENT_THEMES[accentMode].primary;
@@ -789,18 +921,39 @@ export function App() {
         if (file) void handleMidiFile(file);
       }}
     >
+      {/* Welcome Poster Overlay (smooth enter/exit transition) */}
+      <WelcomeScreen
+        open={showWelcome}
+        lang={lang}
+        accentMode={accentMode}
+        onChangeLang={setLang}
+        onStart={handleStartFromWelcome}
+      />
+
+      {/* Floating Focus Toggle Toast (smooth enter/exit transition) */}
+      {toastPresence.mounted && (
+        <div
+          className={`bauhaus-toast phase-${toastPresence.phase}`}
+          role="status"
+          aria-live="polite"
+        >
+          {autoFocusEnabled ? <Eye size={14} /> : <EyeOff size={14} />}
+          <span>{toastMsg}</span>
+        </div>
+      )}
+
       {/* Drag & Drop Fullscreen Overlay */}
       {isDraggingFile && (
         <div className="drop-overlay">
           <div className="drop-box">
             <Music size={36} />
-            <h2>松开即可导入 MIDI 乐谱</h2>
-            <p>自动解析多音轨、鼓组并驱动包豪斯猫狗乐队</p>
+            <h2>{t.dropTitle}</h2>
+            <p>{t.dropSubtitle}</p>
           </div>
         </div>
       )}
 
-      {/* Top Bauhaus Toolbar (Desktop 1-row / Mobile Logo + Dropdown + Config) */}
+      {/* Top Bauhaus Toolbar */}
       <header ref={topToolbarRef} className="top-toolbar">
         <div className="brand-block">
           <div className="bauhaus-logo" aria-hidden="true">
@@ -816,27 +969,27 @@ export function App() {
           </div>
         </div>
 
-        {/* Desktop inline controls (hidden on <= 980px, replaced by single-layer MobileTopbarPanel) */}
+        {/* Desktop inline song picker (Soundbank lives inside Studio -> Tracks, zero duplication) */}
         <div className="toolbar-controls">
           {isSupabaseConfigured ? (
             <button
               type="button"
               className="dropdown-trigger song-dropdown-btn"
               onClick={() => setLibraryModalOpen(true)}
-              title="打开云端曲库（文件夹 / 列表 / 轮播）"
+              title={t.openCloudLibraryTitle}
             >
               <Music size={14} className="trigger-icon" />
               <span className="trigger-label">
                 {librarySongs.find((s) => s.id === selectedSongId)?.title ||
-                  (librarySongs.length > 0 ? '选择云端曲目' : '打开曲库上传 MIDI')}
+                  (librarySongs.length > 0 ? t.selectCloudSong : t.openLibraryToUpload)}
               </span>
               <span className="trigger-badge">
-                {libraryFolders.length > 0 ? `${libraryFolders.length}夹·` : ''}
-                {librarySongs.length}首
+                {t.folderSongBadge(libraryFolders.length, librarySongs.length)}
               </span>
             </button>
           ) : (
             <SongPickerMenu
+              lang={lang}
               songs={librarySongs}
               selectedSongId={selectedSongId}
               isScanning={isScanningLibrary}
@@ -845,11 +998,6 @@ export function App() {
               onImportClick={() => fileInputRef.current?.click()}
             />
           )}
-
-          <SoundbankMenu
-            soundbank={soundbank}
-            onChangeSoundbank={setSoundbank}
-          />
         </div>
 
         <div className="toolbar-actions">
@@ -858,20 +1006,20 @@ export function App() {
             className={`transport-btn mobile-menu-toggle ${mobileMenuOpen ? 'active-toggle' : ''}`}
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-expanded={mobileMenuOpen}
-            aria-label="展开曲目与音色菜单"
+            aria-label={t.songsBtn}
           >
             <Music size={14} />
-            <span>菜单</span>
+            <span>{t.songsBtn}</span>
             <ChevronDown size={14} className={`trigger-chevron ${mobileMenuOpen ? 'rotated' : ''}`} />
           </button>
 
           <button
             className="transport-btn desktop-import-btn"
             onClick={() => fileInputRef.current?.click()}
-            title="上传本地 .mid 文件"
+            title={t.importLocalTitle}
           >
             <Upload size={15} />
-            <span className="hide-sm">导入</span>
+            <span className="hide-sm">{t.importBtn}</span>
           </button>
           <input
             ref={fileInputRef}
@@ -891,7 +1039,7 @@ export function App() {
               setMobileMenuOpen(false);
               setDrawerOpen((v) => !v);
             }}
-            title={drawerOpen ? '收起配置面板' : '展开音轨与角色配置'}
+            title={drawerOpen ? t.collapseConfigTitle : t.expandConfigTitle}
           >
             <span className="hide-sm-icon">
               {drawerOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
@@ -899,29 +1047,27 @@ export function App() {
             <span className="show-sm-icon">
               <SlidersHorizontal size={15} />
             </span>
-            <span>{drawerOpen ? '收起' : '配置'}</span>
+            <span>{drawerOpen ? t.collapseBtn : t.configBtn}</span>
           </button>
         </div>
 
-        {/* Mobile single-layer Tab Dropdown Panel (Plan A: Songs / Soundbank + Import, zero nesting) */}
-        {mobileMenuOpen && (
-          <MobileTopbarPanel
-            songs={librarySongs}
-            selectedSongId={selectedSongId}
-            soundbank={soundbank}
-            isScanning={isScanningLibrary}
-            isCloudMode={isSupabaseConfigured}
-            onOpenLibraryModal={() => {
-              setMobileMenuOpen(false);
-              setLibraryModalOpen(true);
-            }}
-            onSelectSong={(item) => void selectLibrarySong(item)}
-            onChangeSoundbank={setSoundbank}
-            onRescanFolder={() => void scanAndHydrateLibrary(false)}
-            onImportClick={() => fileInputRef.current?.click()}
-            onClose={() => setMobileMenuOpen(false)}
-          />
-        )}
+        {/* Mobile single-layer Songs Dropdown Panel (smooth enter/exit transition) */}
+        <MobileTopbarPanel
+          open={mobileMenuOpen}
+          lang={lang}
+          songs={librarySongs}
+          selectedSongId={selectedSongId}
+          isScanning={isScanningLibrary}
+          isCloudMode={isSupabaseConfigured}
+          onOpenLibraryModal={() => {
+            setMobileMenuOpen(false);
+            setLibraryModalOpen(true);
+          }}
+          onSelectSong={(item) => void selectLibrarySong(item)}
+          onRescanFolder={() => void scanAndHydrateLibrary(false)}
+          onImportClick={() => fileInputRef.current?.click()}
+          onClose={() => setMobileMenuOpen(false)}
+        />
       </header>
 
       {/* Main Content Grid: Vertical Bauhaus Poster Stage + Studio Drawer */}
@@ -938,10 +1084,31 @@ export function App() {
               style={{ flex: `${stageRatio} 1 0%` }}
             >
               <div className="frame-label-bar">
-                <span className="frame-tag">band</span>
-                <span className="frame-meta">
-                  {characters.length} on stage · {catCount} cats · {dogCount} dogs
-                </span>
+                <div className="frame-label-left">
+                  <span className="frame-tag">{t.stageTag}</span>
+                  <span className="frame-meta">
+                    {t.stageMeta(characters.length, catCount, dogCount)}
+                  </span>
+                </div>
+
+                {/* Smart Focus Camera Toggle (Eye icon + Bauhaus switch, default ON) */}
+                <div className="stage-focus-control" title={t.focusTooltip}>
+                  {autoFocusEnabled ? (
+                    <Eye size={13} className="focus-eye-icon on" aria-hidden="true" />
+                  ) : (
+                    <EyeOff size={13} className="focus-eye-icon off" aria-hidden="true" />
+                  )}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoFocusEnabled}
+                    aria-label={t.focusTooltip}
+                    className={`bauhaus-toggle ${autoFocusEnabled ? 'on' : 'off'}`}
+                    onClick={handleToggleAutoFocus}
+                  >
+                    <span className="bauhaus-toggle-thumb" />
+                  </button>
+                </div>
               </div>
               <BandStage
                 ref={stageRef}
@@ -949,12 +1116,10 @@ export function App() {
                 tracks={tracks}
                 selectedCharacterId={selectedCharacterId}
                 accentMode={accentMode}
-                onSelectCharacter={(id) => {
-                  setSelectedCharacterId(id);
-                  if (id && window.innerWidth > 980) {
-                    setDrawerOpen(true);
-                  }
-                }}
+                autoFocusEnabled={autoFocusEnabled}
+                openingSeq={openingSeq}
+                songTitle={song?.title}
+                onSelectCharacter={handleSelectStageCharacter}
               />
             </div>
 
@@ -963,8 +1128,8 @@ export function App() {
               className={`panel-splitter ${isResizingSplit ? 'dragging' : ''}`}
               role="separator"
               aria-orientation="horizontal"
-              aria-label="上下拖动调整舞台与卷帘高度比例"
-              title="上下拖动调整舞台与卷帘高度"
+              aria-label={t.splitterAria}
+              title={t.splitterTitle}
               onPointerDown={handleSplitterPointerDown}
               onPointerMove={handleSplitterPointerMove}
               onPointerUp={handleSplitterPointerUp}
@@ -973,7 +1138,7 @@ export function App() {
               <span className="panel-splitter-bar" />
             </div>
 
-            {/* === LAYER 2: LOWER PIANO ROLL & UNIFIED 2-ROW TRANSPORT DECK (Plan A) === */}
+            {/* === LAYER 2: LOWER PIANO ROLL & UNIFIED 2-ROW TRANSPORT DECK === */}
             <div
               className="framed-panel roll-panel"
               style={{ flex: `${1 - stageRatio} 1 0%` }}
@@ -987,20 +1152,20 @@ export function App() {
                   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                   handleSeek(ratio * song.duration);
                 }}
-                title="点击跳转进度"
+                title={t.progressTitle}
               >
                 <div ref={progressFillRef} className="progress-fill" />
               </div>
 
-              {/* Row 2: Play/Stop + Bar.Beat / Time / BPM & Info + Horizontal Zoom Slider */}
+              {/* Row 2: Play/Stop + Time / BPM & Info + Horizontal Zoom Slider */}
               <div className="roll-transport-bar">
                 <div className="roll-transport-left">
                   <button
                     className={`roll-ctrl-btn primary ${isPlaying ? 'playing' : ''}`}
                     onClick={() => void togglePlay()}
                     disabled={!song}
-                    title="播放 / 暂停 (Space)"
-                    aria-label={isPlaying ? '暂停' : '播放'}
+                    title={t.playPauseTitle}
+                    aria-label={isPlaying ? t.pauseAria : t.playAria}
                   >
                     {isPlaying ? <Pause size={13} /> : <Play size={13} />}
                   </button>
@@ -1009,8 +1174,8 @@ export function App() {
                     className="roll-ctrl-btn"
                     onClick={handleStop}
                     disabled={!song}
-                    title="停止并回到开头"
-                    aria-label="停止"
+                    title={t.stopTitle}
+                    aria-label={t.stopAria}
                   >
                     <Square size={11} />
                   </button>
@@ -1035,25 +1200,23 @@ export function App() {
                       {song ? `${song.initialTimeSig[0]}/${song.initialTimeSig[1]}` : '4/4'}
                     </span>
                     <span className="hud-sep hide-md">·</span>
-                    <span className="hud-mono hide-md">{tracks.length}轨</span>
+                    <span className="hud-mono hide-md">{t.tracksUnit(tracks.length)}</span>
                   </div>
                 </div>
 
                 {/* Horizontal Timeline Zoom Slider (logarithmic 0.08x .. 3.0x) */}
                 <div
                   className="roll-header-zoom"
-                  title="水平缩放时间轴（高度不变，点击倍率重置 1.0x）"
+                  title={t.zoomWrapTitle}
                 >
                   <button
                     type="button"
-                    className="roll-zoom-step"
-                    onClick={() =>
-                      setRollZoom((z) => Math.max(0.08, Number((z * 0.72).toFixed(3))))
-                    }
-                    aria-label="缩小时间轴"
-                    title="拉远时间轴"
+                    className="roll-zoom-icon-btn"
+                    onClick={() => setRollZoom(1.0)}
+                    aria-label={t.zoomResetAria}
+                    title={t.zoomResetTitle}
                   >
-                    −
+                    <ZoomIn size={14} />
                   </button>
                   <input
                     type="range"
@@ -1070,27 +1233,8 @@ export function App() {
                       const nextZoom = 0.08 * Math.pow(3.0 / 0.08, pos / 100);
                       setRollZoom(Number(nextZoom.toFixed(3)));
                     }}
-                    aria-label="卷帘水平缩放比例"
+                    aria-label={t.zoomSliderAria}
                   />
-                  <button
-                    type="button"
-                    className="roll-zoom-step"
-                    onClick={() =>
-                      setRollZoom((z) => Math.min(3.0, Number((z * 1.38).toFixed(3))))
-                    }
-                    aria-label="放大时间轴"
-                    title="拉近时间轴"
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    className="roll-zoom-readout"
-                    onClick={() => setRollZoom(1.0)}
-                    title="点击重置 1.0x"
-                  >
-                    {rollZoom < 0.995 ? `${rollZoom.toFixed(2)}x` : `${rollZoom.toFixed(1)}x`}
-                  </button>
                 </div>
               </div>
               <PianoRollCanvas
@@ -1100,6 +1244,7 @@ export function App() {
                 accentMode={accentMode}
                 autoFitRange={autoFitRange}
                 zoom={rollZoom}
+                titleHint={t.rollCanvasTitle}
                 onSeek={handleSeek}
                 onScrubStart={handleRollScrubStart}
                 onScrubEnd={handleRollScrubEnd}
@@ -1108,18 +1253,20 @@ export function App() {
           </div>
         </section>
 
-        {/* Mobile slide-out backdrop (visible only on <= 980px when drawer is open) */}
-        {drawerOpen && (
+        {/* Mobile slide-out backdrop (smooth fade enter/exit) */}
+        {drawerBackdropPresence.mounted && (
           <div
-            className="mobile-drawer-backdrop"
-            onClick={() => setDrawerOpen(false)}
+            className={`mobile-drawer-backdrop phase-${drawerBackdropPresence.phase}`}
+            onClick={handleCloseDrawer}
             aria-hidden="true"
           />
         )}
 
         <ConfigPanel
           isOpen={drawerOpen}
-          onClose={() => setDrawerOpen(false)}
+          lang={lang}
+          onClose={handleCloseDrawer}
+          onChangeLang={setLang}
           tracks={tracks}
           characters={characters}
           selectedCharacterId={selectedCharacterId}
@@ -1137,28 +1284,17 @@ export function App() {
           onResetCharacters={handleResetCharacters}
           onChangeAccentMode={setAccentMode}
           onChangeSoundbank={setSoundbank}
-          onToggleAutoFitRange={() => setAutoFitRange((v) => !v)}
-          onChangePlaybackRate={(rate) => {
-            setPlaybackRate(rate);
-            engineRef.current?.setPlaybackRate(rate);
-          }}
-          onToggleLoop={() => {
-            setLoop((prev) => {
-              const next = !prev;
-              engineRef.current?.setLoop(next);
-              return next;
-            });
-          }}
-          onChangeMasterVolume={(vol) => {
-            setMasterVolume(vol);
-            engineRef.current?.setMasterVolume(vol);
-          }}
+          onToggleAutoFitRange={handleToggleAutoFitRange}
+          onChangePlaybackRate={handleChangePlaybackRate}
+          onToggleLoop={handleToggleLoop}
+          onChangeMasterVolume={handleChangeMasterVolume}
         />
       </main>
 
-      {/* Supabase Cloud MIDI Library Browser (1-level folders, List & Carousel views, Passcode delete) */}
+      {/* Supabase Cloud MIDI Library Browser */}
       <MidiLibraryModal
         open={libraryModalOpen}
+        lang={lang}
         isCloudMode={isSupabaseConfigured}
         folders={libraryFolders}
         songs={librarySongs}

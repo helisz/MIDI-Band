@@ -6,6 +6,7 @@ import {
   FolderPlus,
   GalleryHorizontal,
   List,
+  MoreHorizontal,
   Music2,
   Play,
   RefreshCw,
@@ -15,7 +16,10 @@ import {
 } from 'lucide-react';
 import { LibrarySongItem, MidiFolderItem } from '../types/music';
 import { BAUHAUS_TRACK_COLORS } from '../config/defaults';
+import { Language, TRANSLATIONS } from '../i18n/translations';
+import { usePresence } from '../hooks/usePresence';
 import { PasscodeDialog } from './PasscodeDialog';
+import { PixelMidiIcon } from './PixelMidiIcon';
 
 type LibraryViewMode = 'list' | 'carousel';
 
@@ -51,6 +55,7 @@ interface CarouselEntry {
 
 interface MidiLibraryModalProps {
   open: boolean;
+  lang: Language;
   isCloudMode: boolean;
   folders: MidiFolderItem[];
   songs: LibrarySongItem[];
@@ -69,6 +74,7 @@ interface MidiLibraryModalProps {
 
 export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
   open,
+  lang,
   isCloudMode,
   folders,
   songs,
@@ -84,6 +90,9 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
   onDeleteFolder,
   onDeleteSong,
 }) => {
+  const t = TRANSLATIONS[lang];
+  const { mounted, phase } = usePresence(open, 220);
+
   const [viewMode, setViewMode] = useState<LibraryViewMode>(() => {
     try {
       const saved = localStorage.getItem(VIEW_MODE_KEY);
@@ -98,6 +107,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [folderErr, setFolderErr] = useState('');
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: 'folder'; folder: MidiFolderItem }
     | { kind: 'song'; song: LibrarySongItem }
@@ -121,11 +131,31 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
       setCreatingFolder(false);
       setNewFolderName('');
       setFolderErr('');
+      setOpenMenuId(null);
       setPendingDelete(null);
     }
   }, [open]);
 
-  // Reset to root if currentPath no longer exists after deletion
+  // Close overflow "..." menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.lib-more-wrap')) return;
+      setOpenMenuId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuId]);
+
+  // Reset to parent if currentPath no longer exists after deletion
   useEffect(() => {
     if (currentPath && !folders.some((f) => f.path === currentPath)) {
       const idx = currentPath.lastIndexOf('/');
@@ -155,23 +185,23 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
       kind: 'folder',
       id: `folder-${f.path}`,
       title: f.name,
-      subtitle: '文件夹',
-      meta: `${f.songCount} 首 MIDI`,
+      subtitle: t.folderKind,
+      meta: t.midiCountLabel(f.songCount),
       folder: f,
     }));
     const songItems: CarouselEntry[] = visibleSongs.map((s) => ({
       kind: 'song',
       id: `song-${s.id}`,
       title: s.title,
-      subtitle: s.source === 'supabase' ? '云端 MIDI' : '本地 MIDI',
+      subtitle: s.source === 'supabase' ? t.cloudMidiKind : t.localMidiKind,
       meta:
         s.trackCount !== undefined
-          ? `${s.trackCount} 轨 · ${s.bpm ?? '--'} BPM · ${formatShortDuration(s.duration)}`
+          ? `${t.tracksUnit(s.trackCount)} · ${s.bpm ?? '--'} BPM · ${formatShortDuration(s.duration)}`
           : '',
       song: s,
     }));
     return [...folderItems, ...songItems];
-  }, [visibleFolders, visibleSongs]);
+  }, [visibleFolders, visibleSongs, t]);
 
   useEffect(() => {
     setCarouselIdx((idx) => {
@@ -180,13 +210,14 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
     });
   }, [carouselEntries.length, currentPath]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const navigateToPath = (nextPath: string) => {
     setCurrentPath(nextPath);
     setCarouselIdx(0);
     setCreatingFolder(false);
     setFolderErr('');
+    setOpenMenuId(null);
   };
 
   const navigateUp = () => {
@@ -198,7 +229,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
     e.preventDefault();
     const trimmed = newFolderName.trim();
     if (!trimmed) {
-      setFolderErr('请输入文件夹名称');
+      setFolderErr(t.enterFolderNameErr);
       return;
     }
     setFolderErr('');
@@ -207,12 +238,13 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
       setNewFolderName('');
       setCreatingFolder(false);
     } catch (err) {
-      setFolderErr(err instanceof Error ? err.message : '创建失败');
+      setFolderErr(err instanceof Error ? err.message : t.createFailedErr);
     }
   };
 
   const handleStep = (delta: number) => {
     if (carouselEntries.length === 0) return;
+    setOpenMenuId(null);
     setCarouselIdx((prev) =>
       Math.max(0, Math.min(carouselEntries.length - 1, prev + delta))
     );
@@ -240,13 +272,13 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
   };
 
   const renderBreadcrumb = (className = '') => (
-    <nav className={`library-breadcrumb ${className}`} aria-label="目录路径">
+    <nav className={`library-breadcrumb ${className}`} aria-label={t.cloudLibraryRoot}>
       <button
         type="button"
         className={`crumb-btn ${pathSegments.length === 0 ? 'active' : ''}`}
         onClick={() => navigateToPath('')}
       >
-        {isCloudMode ? '云端曲库' : '本地曲库'}
+        {isCloudMode ? t.cloudLibraryRoot : t.localLibraryRoot}
       </button>
       {pathSegments.map((seg, idx) => {
         const segPath = pathSegments.slice(0, idx + 1).join('/');
@@ -269,36 +301,42 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
 
   return (
     <div
-      className="modal-backdrop library-backdrop"
+      className={`modal-backdrop library-backdrop phase-${phase}`}
       role="dialog"
       aria-modal="true"
-      aria-label="MIDI 云端曲库"
+      aria-label={t.cloudLibraryRoot}
       onClick={onClose}
     >
-      <div className="library-modal" onClick={(e) => e.stopPropagation()}>
-        {/* === MODAL HEADER: Title + View Toggle + Close === */}
+      <div className={`library-modal phase-${phase}`} onClick={(e) => e.stopPropagation()}>
+        {/* === MODAL HEADER: Breadcrumb + View Toggle + Close === */}
         <div className="library-head">
           {renderBreadcrumb('library-head-crumb')}
 
           <div className="library-head-actions">
-            <div className="view-toggle-group" role="group" aria-label="切换浏览视图">
+            <div className="view-toggle-group" role="group" aria-label={t.listView}>
               <button
                 type="button"
                 className={`view-toggle-btn ${viewMode === 'list' ? 'active' : ''}`}
-                onClick={() => setViewMode('list')}
-                title="列表视图"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  setViewMode('list');
+                }}
+                title={t.listView}
               >
                 <List size={14} />
-                <span className="hide-xs">列表</span>
+                <span className="hide-xs">{t.listView}</span>
               </button>
               <button
                 type="button"
                 className={`view-toggle-btn ${viewMode === 'carousel' ? 'active' : ''}`}
-                onClick={() => setViewMode('carousel')}
-                title="轮播视图"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  setViewMode('carousel');
+                }}
+                title={t.carouselView}
               >
                 <GalleryHorizontal size={14} />
-                <span className="hide-xs">轮播</span>
+                <span className="hide-xs">{t.carouselView}</span>
               </button>
             </div>
 
@@ -306,7 +344,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
               type="button"
               className="modal-close-btn"
               onClick={onClose}
-              aria-label="关闭曲库"
+              aria-label={t.closeLibrary}
             >
               <X size={16} />
             </button>
@@ -323,7 +361,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                 onClick={navigateUp}
               >
                 <ChevronLeft size={14} />
-                <span>返回上级</span>
+                <span>{t.goUp}</span>
               </button>
             )}
 
@@ -338,7 +376,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                 }}
               >
                 <FolderPlus size={14} />
-                <span>新建文件夹</span>
+                <span>{t.newFolder}</span>
               </button>
             )}
 
@@ -349,13 +387,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
               disabled={uploading}
             >
               <Upload size={14} />
-              <span>
-                {uploading
-                  ? '正在上传...'
-                  : currentFolderName
-                    ? '上传到此目录'
-                    : '上传 MIDI'}
-              </span>
+              <span>{uploading ? t.uploadingText : t.uploadMidiToFolder}</span>
             </button>
             <input
               ref={fileInputRef}
@@ -374,16 +406,15 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
 
           <div className="library-toolbar-right">
             <span className="lib-count-badge">
-              {visibleFolders.length > 0 ? `${visibleFolders.length} 文件夹 · ` : ''}
-              {visibleSongs.length} 首 MIDI
+              {t.folderCountBadge(visibleFolders.length, visibleSongs.length)}
             </span>
             <button
               type="button"
               className="lib-icon-btn"
               onClick={onRefresh}
               disabled={loading}
-              title="刷新曲库"
-              aria-label="刷新曲库"
+              title={t.refreshCloudBtn}
+              aria-label={t.refreshCloudBtn}
             >
               <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
             </button>
@@ -399,8 +430,8 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
               className="bauhaus-input"
               placeholder={
                 currentFolderName
-                  ? `在「${currentFolderName}」下新建子文件夹`
-                  : '输入文件夹名称（例如：Classic、Jazz）'
+                  ? t.createFolderPlaceholderIn(currentFolderName)
+                  : t.createFolderPlaceholderRoot
               }
               maxLength={40}
               value={newFolderName}
@@ -410,7 +441,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
               }}
             />
             <button type="submit" className="lib-action-btn primary">
-              创建
+              {t.createBtn}
             </button>
             <button
               type="button"
@@ -421,7 +452,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                 setFolderErr('');
               }}
             >
-              取消
+              {t.cancelBtn}
             </button>
             {folderErr && <span className="create-folder-err">{folderErr}</span>}
           </form>
@@ -439,23 +470,25 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
           {loading && carouselEntries.length === 0 ? (
             <div className="lib-empty-state">
               <RefreshCw size={24} className="spin-icon" />
-              <p>正在加载云端曲库...</p>
+              <p>{t.loadingLibraryText}</p>
             </div>
           ) : carouselEntries.length === 0 ? (
             <div className="lib-empty-state">
               <Music2 size={32} />
               <h4>
-                {currentFolderName ? `「${currentFolderName}」还是空的` : '曲库暂时为空'}
+                {currentFolderName ? t.emptyFolderTitle(currentFolderName) : t.emptyLibraryTitle}
               </h4>
-              <p>点击上方「上传 MIDI」添加 .mid 文件，或新建子文件夹分类整理。</p>
+              <p>{t.emptyLibraryDesc}</p>
             </div>
           ) : viewMode === 'list' ? (
             /* ===== LIST VIEW ===== */
-            <div className="lib-list-scroll">
+            <div key={`list:${currentPath}`} className="lib-list-scroll view-swap-anim">
               {visibleFolders.length > 0 && (
                 <div className="lib-folder-grid">
                   {visibleFolders.map((folder) => {
                     const accent = getCoverAccent(folder.path);
+                    const menuKey = `folder:${folder.path}`;
+                    const menuOpen = openMenuId === menuKey;
                     return (
                       <div
                         key={folder.path}
@@ -467,21 +500,39 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                         </div>
                         <div className="lib-folder-info">
                           <div className="lib-folder-name">{folder.name}</div>
-                          <div className="lib-folder-meta">{folder.songCount} 首 MIDI</div>
+                          <div className="lib-folder-meta">{t.midiCountLabel(folder.songCount)}</div>
                         </div>
                         {isCloudMode && (
-                          <button
-                            type="button"
-                            className="lib-delete-btn"
-                            title="删除文件夹（需口令）"
-                            aria-label={`删除文件夹 ${folder.name}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setPendingDelete({ kind: 'folder', folder });
-                            }}
+                          <div
+                            className="lib-more-wrap"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            <Trash2 size={14} />
-                          </button>
+                            <button
+                              type="button"
+                              className={`lib-more-btn ${menuOpen ? 'open' : ''}`}
+                              aria-label={t.moreActionsAria}
+                              aria-expanded={menuOpen}
+                              onClick={() => setOpenMenuId(menuOpen ? null : menuKey)}
+                            >
+                              <MoreHorizontal size={15} />
+                            </button>
+                            {menuOpen && (
+                              <div className="lib-more-popover" role="menu">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="lib-more-item danger"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setPendingDelete({ kind: 'folder', folder });
+                                  }}
+                                >
+                                  <Trash2 size={13} />
+                                  <span>{t.deleteAction}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     );
@@ -494,44 +545,73 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                   {visibleSongs.map((item) => {
                     const isPlayingItem = item.id === selectedSongId;
                     const accent = getCoverAccent(item.id);
+                    const menuKey = `song:${item.id}`;
+                    const menuOpen = openMenuId === menuKey;
                     return (
                       <div
                         key={item.id}
-                        className={`lib-song-row ${isPlayingItem ? 'selected' : ''}`}
+                        className={`lib-song-row ${isPlayingItem ? 'selected' : ''} ${menuOpen ? 'menu-open' : ''}`}
                         onClick={() => {
                           onSelectSong(item);
                           onClose();
                         }}
                       >
-                        <span
-                          className="lib-song-swatch"
-                          style={{ background: isPlayingItem ? '#FAF7F0' : accent.bg }}
+                        <PixelMidiIcon
+                          bgColor={accent.bg}
+                          size={38}
+                          selected={isPlayingItem}
                         />
                         <div className="lib-song-main">
                           <div className="lib-song-title">{item.title}</div>
                           {item.trackCount !== undefined && (
                             <div className="lib-song-meta">
-                              {`${item.trackCount} 轨 · ${item.bpm ?? '--'} BPM · ${formatShortDuration(item.duration)}`}
+                              {`${t.tracksUnit(item.trackCount)} · ${item.bpm ?? '--'} BPM · ${formatShortDuration(item.duration)}`}
                             </div>
                           )}
                         </div>
-                        <div className="lib-song-actions">
-                          <span className="lib-play-hint">
+                        <div
+                          className="lib-song-actions"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className="lib-play-hint"
+                            aria-label={t.playAria}
+                            onClick={() => {
+                              onSelectSong(item);
+                              onClose();
+                            }}
+                          >
                             <Play size={12} />
-                          </span>
+                          </button>
                           {item.source === 'supabase' && (
-                            <button
-                              type="button"
-                              className="lib-delete-btn"
-                              title="删除 MIDI（需口令）"
-                              aria-label={`删除 ${item.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPendingDelete({ kind: 'song', song: item });
-                              }}
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                            <div className="lib-more-wrap">
+                              <button
+                                type="button"
+                                className={`lib-more-btn ${menuOpen ? 'open' : ''}`}
+                                aria-label={t.moreActionsAria}
+                                aria-expanded={menuOpen}
+                                onClick={() => setOpenMenuId(menuOpen ? null : menuKey)}
+                              >
+                                <MoreHorizontal size={15} />
+                              </button>
+                              {menuOpen && (
+                                <div className="lib-more-popover" role="menu">
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="lib-more-item danger"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      setPendingDelete({ kind: 'song', song: item });
+                                    }}
+                                  >
+                                    <Trash2 size={13} />
+                                    <span>{t.deleteAction}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           )}
                         </div>
                       </div>
@@ -542,13 +622,13 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
             </div>
           ) : (
             /* ===== BAUHAUS COVER-FLOW CAROUSEL VIEW ===== */
-            <div className="lib-carousel-stage">
+            <div key={`carousel:${currentPath}`} className="lib-carousel-stage view-swap-anim">
               <button
                 type="button"
                 className="carousel-nav-btn left"
                 onClick={() => handleStep(-1)}
                 disabled={carouselIdx === 0}
-                aria-label="上一项"
+                aria-label={t.prevItemAria}
               >
                 <ChevronLeft size={20} />
               </button>
@@ -569,6 +649,8 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                     const rotateDeg = offset * 3.5;
                     const opacity = isCenter ? 1 : Math.abs(offset) === 1 ? 0.72 : 0.36;
                     const zIndex = 10 - Math.abs(offset);
+                    const menuKey = `carousel:${entry.id}`;
+                    const menuOpen = openMenuId === menuKey;
 
                     return (
                       <div
@@ -591,26 +673,44 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                             {entry.kind === 'folder' ? (
                               <Folder size={34} color="#FAF7F0" strokeWidth={2.2} />
                             ) : (
-                              <Music2 size={32} color="#FAF7F0" strokeWidth={2.2} />
+                              <PixelMidiIcon bgColor={accent.bg} size={52} />
                             )}
                           </div>
                           {isCloudMode && isCenter && (
-                            <button
-                              type="button"
-                              className="carousel-delete-btn"
-                              title="删除（需口令）"
-                              aria-label={`删除 ${entry.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (entry.kind === 'folder' && entry.folder) {
-                                  setPendingDelete({ kind: 'folder', folder: entry.folder });
-                                } else if (entry.kind === 'song' && entry.song) {
-                                  setPendingDelete({ kind: 'song', song: entry.song });
-                                }
-                              }}
+                            <div
+                              className="lib-more-wrap carousel-more-wrap"
+                              onClick={(e) => e.stopPropagation()}
                             >
-                              <Trash2 size={14} />
-                            </button>
+                              <button
+                                type="button"
+                                className="carousel-delete-btn"
+                                aria-label={t.moreActionsAria}
+                                aria-expanded={menuOpen}
+                                onClick={() => setOpenMenuId(menuOpen ? null : menuKey)}
+                              >
+                                <MoreHorizontal size={15} />
+                              </button>
+                              {menuOpen && (
+                                <div className="lib-more-popover" role="menu">
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="lib-more-item danger"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      if (entry.kind === 'folder' && entry.folder) {
+                                        setPendingDelete({ kind: 'folder', folder: entry.folder });
+                                      } else if (entry.kind === 'song' && entry.song) {
+                                        setPendingDelete({ kind: 'song', song: entry.song });
+                                      }
+                                    }}
+                                  >
+                                    <Trash2 size={13} />
+                                    <span>{t.deleteAction}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           )}
                         </div>
 
@@ -620,7 +720,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                           {entry.meta && <p className="carousel-card-meta">{entry.meta}</p>}
                           {isCenter && (
                             <div className="carousel-cta">
-                              {entry.kind === 'folder' ? '打开文件夹 →' : '▶ 上台演奏'}
+                              {entry.kind === 'folder' ? t.openFolderCta : t.playOnStageCta}
                             </div>
                           )}
                         </div>
@@ -635,7 +735,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                 className="carousel-nav-btn right"
                 onClick={() => handleStep(1)}
                 disabled={carouselIdx >= carouselEntries.length - 1}
-                aria-label="下一项"
+                aria-label={t.nextItemAria}
               >
                 <ChevronRight size={20} />
               </button>
@@ -648,7 +748,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                       type="button"
                       className={`carousel-dot ${idx === carouselIdx ? 'active' : ''}`}
                       onClick={() => setCarouselIdx(idx)}
-                      aria-label={`切换到第 ${idx + 1} 项`}
+                      aria-label={`${idx + 1}`}
                     />
                   ))
                 ) : (
@@ -665,12 +765,13 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
       {/* 4-Digit Hardcoded Passcode Guard (4515) */}
       <PasscodeDialog
         open={pendingDelete !== null}
-        title={pendingDelete?.kind === 'folder' ? '删除文件夹确认' : '删除 MIDI 确认'}
+        lang={lang}
+        title={pendingDelete?.kind === 'folder' ? t.deleteFolderTitle : t.deleteSongTitle}
         description={
           pendingDelete?.kind === 'folder'
-            ? `确定要删除文件夹「${pendingDelete.folder.path}」吗？其中的子文件夹与 ${pendingDelete.folder.songCount} 首 MIDI 也会被一并删除，此操作不可撤销。`
+            ? t.deleteFolderDesc(pendingDelete.folder.path, pendingDelete.folder.songCount)
             : pendingDelete?.kind === 'song'
-              ? `确定要从云端永久删除「${pendingDelete.song.title}」吗？`
+              ? t.deleteSongDesc(pendingDelete.song.title)
               : ''
         }
         onCancel={() => setPendingDelete(null)}

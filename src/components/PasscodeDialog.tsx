@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import { DELETE_PASSCODE } from '../lib/supabase';
+import { Language, TRANSLATIONS } from '../i18n/translations';
+import { usePresence } from '../hooks/usePresence';
 
 interface PasscodeDialogProps {
   open: boolean;
+  lang: Language;
   title: string;
   description: string;
   confirmLabel?: string;
@@ -13,12 +16,15 @@ interface PasscodeDialogProps {
 
 export const PasscodeDialog: React.FC<PasscodeDialogProps> = ({
   open,
+  lang,
   title,
   description,
-  confirmLabel = '确认删除',
+  confirmLabel,
   onConfirm,
   onCancel,
 }) => {
+  const t = TRANSLATIONS[lang];
+  const { mounted, phase } = usePresence(open, 200);
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -30,17 +36,17 @@ export const PasscodeDialog: React.FC<PasscodeDialogProps> = ({
       setCode('');
       setError('');
       setSubmitting(false);
-      window.setTimeout(() => inputRef.current?.focus(), 40);
+      window.setTimeout(() => inputRef.current?.focus(), 60);
     }
   }, [open]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
     if (code.trim() !== DELETE_PASSCODE) {
-      setError('口令错误，请重新输入 4 位数字口令');
+      setError(t.passcodeWrong);
       setShakeKey((k) => k + 1);
       setCode('');
       inputRef.current?.focus();
@@ -52,14 +58,14 @@ export const PasscodeDialog: React.FC<PasscodeDialogProps> = ({
     try {
       await onConfirm();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '操作失败，请重试');
+      setError(err instanceof Error ? err.message : t.passcodeFail);
       setSubmitting(false);
     }
   };
 
   return (
     <div
-      className="modal-backdrop"
+      className={`modal-backdrop phase-${phase}`}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -67,7 +73,7 @@ export const PasscodeDialog: React.FC<PasscodeDialogProps> = ({
     >
       <div
         key={shakeKey}
-        className={`passcode-dialog ${shakeKey > 0 && error ? 'shake-anim' : ''}`}
+        className={`passcode-dialog phase-${phase} ${shakeKey > 0 && error ? 'shake-anim' : ''}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="passcode-head">
@@ -79,7 +85,7 @@ export const PasscodeDialog: React.FC<PasscodeDialogProps> = ({
             type="button"
             className="modal-close-btn"
             onClick={onCancel}
-            aria-label="取消"
+            aria-label={t.cancelBtn}
           >
             <X size={15} />
           </button>
@@ -95,7 +101,7 @@ export const PasscodeDialog: React.FC<PasscodeDialogProps> = ({
             autoComplete="one-time-code"
             maxLength={4}
             pattern="[0-9]*"
-            placeholder="请输入 4 位口令"
+            placeholder={t.passcodePlaceholder}
             className="bauhaus-input passcode-input"
             value={code}
             onChange={(e) => {
@@ -115,14 +121,14 @@ export const PasscodeDialog: React.FC<PasscodeDialogProps> = ({
               onClick={onCancel}
               disabled={submitting}
             >
-              取消
+              {t.cancelBtn}
             </button>
             <button
               type="submit"
               className="transport-btn primary danger-btn"
               disabled={submitting || code.length < 4}
             >
-              {submitting ? '正在删除...' : confirmLabel}
+              {submitting ? t.passcodeDeleting : confirmLabel || t.passcodeConfirmDelete}
             </button>
           </div>
         </form>

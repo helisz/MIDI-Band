@@ -190,6 +190,16 @@ export interface BuiltinSongMeta {
   url: string;
 }
 
+export interface MidiFolderItem {
+  id: string;
+  name: string;
+  path: string; // full relative Storage path, e.g. "Classic/Vivaldi"
+  parentPath: string; // "" for root, "Classic" for "Classic/Vivaldi"
+  sortOrder: number;
+  createdAt: string;
+  songCount: number; // total MIDI count inside this folder (recursive)
+}
+
 export interface LibrarySongItem {
   id: string;
   fileName: string;
@@ -198,7 +208,10 @@ export interface LibrarySongItem {
   cacheKey: string;
   size: number;
   mtimeMs: number;
-  source: 'folder' | 'uploaded';
+  source: 'folder' | 'uploaded' | 'supabase';
+  folderId?: string | null;
+  folderPath?: string; // "" for root, "Classic/Vivaldi" for nested files
+  storagePath?: string;
   status: 'idle' | 'parsing' | 'ready' | 'error';
   trackCount?: number;
   bpm?: number;

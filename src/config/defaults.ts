@@ -238,7 +238,7 @@ export interface StageSlotLayout {
   scale: number;
   baseTilt: number; // slight natural stance angle (-4..+4 deg)
   groovePhase: number; // unique idle bounce phase (0..1)
-  row: 'back' | 'mid' | 'front';
+  row: 'back2' | 'back' | 'mid' | 'front';
   renderOrder: number;
   defaultInstrument: InstrumentType;
 }
@@ -248,16 +248,29 @@ export interface ComputedStageLayout {
   orderedCharIds: string[];
   risers: Array<{ y: number; x: number; width: number }>;
   rowCount: number;
+  stageHorizonY: number;
 }
 
 /**
- * Dynamically computes balanced 1-, 2-, or 3-row Bauhaus theater layouts
- * for 1..16 performers based on instrument roles and stage width.
+ * Dynamically computes balanced theater layouts for 1..16 performers.
+ * - Wide/Desktop mode: 1..3 wide rows spanning ~880px.
+ * - Compact/Mobile mode: tighter horizontal span (~540px) with up to 4
+ *   staggered checkerboard rows (max 4 per row) so nobody blocks anyone
+ *   and performers appear much larger and vertically balanced on phones.
  */
-export function computeStageLayout(characters: CharacterConfig[]): ComputedStageLayout {
+export function computeStageLayout(
+  characters: CharacterConfig[],
+  compactMode = false
+): ComputedStageLayout {
   const n = characters.length;
   if (n === 0) {
-    return { slotsByCharId: {}, orderedCharIds: [], risers: [], rowCount: 0 };
+    return {
+      slotsByCharId: {},
+      orderedCharIds: [],
+      risers: [],
+      rowCount: 0,
+      stageHorizonY: 178,
+    };
   }
 
   // Classify performers by natural stage depth (front spotlight, mid ensemble, back winds/horns)
@@ -295,54 +308,105 @@ export function computeStageLayout(characters: CharacterConfig[]): ComputedStage
     return [...others.slice(0, leftCount), ...rowDrums, ...others.slice(leftCount)];
   };
 
+  let back2Row: CharacterConfig[] = [];
   let backRow: CharacterConfig[] = [];
   let midRow: CharacterConfig[] = [];
   let frontRow: CharacterConfig[] = [];
 
-  if (n <= 3) {
-    // 1-row showcase (Solo, Duo, Trio)
-    frontRow = centerDrumsInRow([...frontPref, ...midPref, ...backPref, ...drums]);
-  } else if (n <= 8) {
-    // 2-row ensemble (Back + Front)
+  if (compactMode) {
+    // === COMPACT / MOBILE CHECKERBOARD FORMATION (max 4 per row, tighter & taller) ===
     const hasDrum = drums.length > 0;
-    const targetFront = hasDrum
-      ? Math.min(n - 1, Math.max(2, Math.min(3, Math.ceil(n / 2))))
-      : Math.ceil(n / 2);
+    const orderedPool = [...drums, ...frontPref, ...midPref, ...backPref];
 
-    const frontCandidates = [...drums, ...frontPref, ...midPref, ...backPref];
-    frontRow = frontCandidates.slice(0, targetFront);
-    const frontIds = new Set(frontRow.map((c) => c.id));
-    backRow = characters.filter((c) => !frontIds.has(c.id));
-    frontRow = centerDrumsInRow(frontRow);
+    if (n <= 2) {
+      frontRow = centerDrumsInRow(orderedPool);
+    } else if (n === 3) {
+      // Cozy triangle: 1 back center + 2 front
+      frontRow = centerDrumsInRow(orderedPool.slice(0, 2));
+      const used = new Set(frontRow.map((c) => c.id));
+      backRow = characters.filter((c) => !used.has(c.id));
+    } else if (n <= 6) {
+      // 2 staggered rows (e.g. 2+2, 2+3, 3+3)
+      const targetFront = hasDrum ? Math.min(3, Math.ceil(n / 2)) : Math.ceil(n / 2);
+      frontRow = centerDrumsInRow(orderedPool.slice(0, targetFront));
+      const used = new Set(frontRow.map((c) => c.id));
+      backRow = characters.filter((c) => !used.has(c.id));
+    } else if (n <= 11) {
+      // 3 staggered rows (e.g. 7->2/3/2, 8->3/2/3, 9->3/3/3, 10->3/4/3, 11->4/4/3)
+      const targetFront = hasDrum ? 3 : Math.min(4, Math.ceil(n / 3));
+      const rem = n - targetFront;
+      const targetMid = Math.ceil(rem / 2);
+      frontRow = centerDrumsInRow(orderedPool.slice(0, targetFront));
+      const used = new Set(frontRow.map((c) => c.id));
+      const midPool = [...midPref, ...frontPref, ...backPref, ...drums].filter((c) => !used.has(c.id));
+      midRow = midPool.slice(0, targetMid);
+      midRow.forEach((c) => used.add(c.id));
+      backRow = characters.filter((c) => !used.has(c.id));
+    } else {
+      // 12..16 performers: 4 staggered checkerboard rows (max 4 per row!)
+      const targetFront = hasDrum ? 3 : 4;
+      const rem1 = n - targetFront; // 9..13
+      const targetMid = Math.min(4, Math.round(rem1 / 3));
+      const rem2 = rem1 - targetMid;
+      const targetBack = Math.min(4, Math.ceil(rem2 / 2));
+
+      frontRow = centerDrumsInRow(orderedPool.slice(0, targetFront));
+      const used = new Set(frontRow.map((c) => c.id));
+
+      const midPool = [...midPref, ...frontPref, ...backPref, ...drums].filter((c) => !used.has(c.id));
+      midRow = midPool.slice(0, targetMid);
+      midRow.forEach((c) => used.add(c.id));
+
+      const backPool = [...backPref, ...midPref, ...frontPref, ...drums].filter((c) => !used.has(c.id));
+      backRow = backPool.slice(0, targetBack);
+      backRow.forEach((c) => used.add(c.id));
+
+      back2Row = characters.filter((c) => !used.has(c.id));
+    }
   } else {
-    // 3-row theater (9..16 performers)
-    const hasDrum = drums.length > 0;
-    // Keep front row spacious when drums are present (max 4 when drum kit is on front)
-    const maxFront = hasDrum ? 4 : 5;
-    const targetFront = Math.min(maxFront, Math.max(3, Math.round(n * 0.28)));
-    const remainingAfterFront = n - targetFront;
-    const targetMid = Math.floor(remainingAfterFront / 2);
+    // === DESKTOP / WIDESCREEN FORMATION (1..3 wide rows) ===
+    if (n <= 3) {
+      frontRow = centerDrumsInRow([...frontPref, ...midPref, ...backPref, ...drums]);
+    } else if (n <= 8) {
+      const hasDrum = drums.length > 0;
+      const targetFront = hasDrum
+        ? Math.min(n - 1, Math.max(2, Math.min(3, Math.ceil(n / 2))))
+        : Math.ceil(n / 2);
 
-    const frontOrder = [...drums, ...frontPref, ...midPref, ...backPref];
-    frontRow = frontOrder.slice(0, targetFront);
-    const usedIds = new Set(frontRow.map((c) => c.id));
+      const frontCandidates = [...drums, ...frontPref, ...midPref, ...backPref];
+      frontRow = frontCandidates.slice(0, targetFront);
+      const frontIds = new Set(frontRow.map((c) => c.id));
+      backRow = characters.filter((c) => !frontIds.has(c.id));
+      frontRow = centerDrumsInRow(frontRow);
+    } else {
+      const hasDrum = drums.length > 0;
+      const maxFront = hasDrum ? 4 : 5;
+      const targetFront = Math.min(maxFront, Math.max(3, Math.round(n * 0.28)));
+      const remainingAfterFront = n - targetFront;
+      const targetMid = Math.floor(remainingAfterFront / 2);
 
-    const midOrder = [...midPref, ...frontPref, ...backPref, ...drums].filter(
-      (c) => !usedIds.has(c.id)
-    );
-    midRow = midOrder.slice(0, targetMid);
-    midRow.forEach((c) => usedIds.add(c.id));
+      const frontOrder = [...drums, ...frontPref, ...midPref, ...backPref];
+      frontRow = frontOrder.slice(0, targetFront);
+      const usedIds = new Set(frontRow.map((c) => c.id));
 
-    backRow = characters.filter((c) => !usedIds.has(c.id));
-    frontRow = centerDrumsInRow(frontRow);
+      const midOrder = [...midPref, ...frontPref, ...backPref, ...drums].filter(
+        (c) => !usedIds.has(c.id)
+      );
+      midRow = midOrder.slice(0, targetMid);
+      midRow.forEach((c) => usedIds.add(c.id));
+
+      backRow = characters.filter((c) => !usedIds.has(c.id));
+      frontRow = centerDrumsInRow(frontRow);
+    }
   }
 
   const activeRows: Array<{
-    key: 'back' | 'mid' | 'front';
+    key: 'back2' | 'back' | 'mid' | 'front';
     prefix: string;
     members: CharacterConfig[];
   }> = [];
 
+  if (back2Row.length > 0) activeRows.push({ key: 'back2', prefix: 'T', members: back2Row });
   if (backRow.length > 0) activeRows.push({ key: 'back', prefix: 'B', members: backRow });
   if (midRow.length > 0) activeRows.push({ key: 'mid', prefix: 'M', members: midRow });
   if (frontRow.length > 0) activeRows.push({ key: 'front', prefix: 'F', members: frontRow });
@@ -352,25 +416,44 @@ export function computeStageLayout(characters: CharacterConfig[]): ComputedStage
   const orderedCharIds: string[] = [];
   const risers: Array<{ y: number; x: number; width: number }> = [];
 
-  const getRowY = (key: 'back' | 'mid' | 'front'): number => {
-    if (rowCount === 1) return 332;
+  const getRowY = (key: 'back2' | 'back' | 'mid' | 'front'): number => {
+    if (rowCount === 1) return 336;
     if (rowCount === 2) {
-      return key === 'back' ? 218 : 370;
+      return key === 'back' ? (compactMode ? 222 : 218) : 374;
     }
-    if (key === 'back') return 176;
-    if (key === 'mid') return 284;
-    return 388;
+    if (rowCount === 3) {
+      if (key === 'back') return compactMode ? 172 : 176;
+      if (key === 'mid') return 282;
+      return 388;
+    }
+    // 4 staggered compact rows
+    if (key === 'back2') return 126;
+    if (key === 'back') return 214;
+    if (key === 'mid') return 302;
+    return 390;
   };
 
-  const getRowScale = (key: 'back' | 'mid' | 'front', count: number, hasDrumInRow: boolean): number => {
+  const getRowScale = (
+    key: 'back2' | 'back' | 'mid' | 'front',
+    count: number,
+    hasDrumInRow: boolean
+  ): number => {
     const effectiveCount = count + (hasDrumInRow ? 0.65 : 0);
     if (rowCount === 1) {
       if (count === 1) return 1.18;
       if (count === 2) return 1.08;
       return 1.0;
     }
-    const baseDepth = key === 'back' ? 0.88 : key === 'mid' ? 0.94 : 1.0;
+    const baseDepth =
+      key === 'back2' ? 0.8 : key === 'back' ? 0.86 : key === 'mid' ? 0.93 : 1.0;
     let widthScale = 1.0;
+    if (compactMode) {
+      if (effectiveCount > 4.2) widthScale = 0.86;
+      else if (effectiveCount > 3.4) widthScale = 0.93;
+      const fourRowFactor = rowCount === 4 ? 0.92 : 0.97;
+      return Number((baseDepth * widthScale * fourRowFactor).toFixed(3));
+    }
+
     if (effectiveCount > 5.5) widthScale = 0.82;
     else if (effectiveCount > 4.5) widthScale = 0.88;
     else if (effectiveCount > 3.5) widthScale = 0.95;
@@ -387,7 +470,7 @@ export function computeStageLayout(characters: CharacterConfig[]): ComputedStage
     return (s - Math.floor(s)) * 2 - 1; // -1..+1
   };
 
-  for (const rowDef of activeRows) {
+  activeRows.forEach((rowDef, rowIdx) => {
     const members = rowDef.members;
     const count = members.length;
     const hasDrumInRow = members.some((m) => m.instrumentType === 'drums');
@@ -398,11 +481,31 @@ export function computeStageLayout(characters: CharacterConfig[]): ComputedStage
     const weights = members.map((m) => (m.instrumentType === 'drums' ? 1.65 : 1.0));
     const totalWeight = weights.reduce((acc, w) => acc + w, 0);
 
-    // Choose stage horizontal span based on how full the row is
-    const maxSpan = rowDef.key === 'back' ? 860 : 880;
-    const idealPerUnit = rowCount === 1 ? 260 : 195;
-    const span = Math.min(maxSpan, Math.max(180, (totalWeight - 0.35) * idealPerUnit));
-    const startX = 540 - span / 2;
+    // Tighter horizontal span in compact mobile mode so camera zooms in closer
+    const maxSpan = compactMode
+      ? rowDef.key === 'front'
+        ? 530
+        : 510
+      : rowDef.key === 'back'
+        ? 860
+        : 880;
+    const idealPerUnit = compactMode
+      ? rowCount === 1
+        ? 230
+        : 148
+      : rowCount === 1
+        ? 260
+        : 195;
+    const span = Math.min(maxSpan, Math.max(150, (totalWeight - 0.3) * idealPerUnit));
+
+    // Checkerboard horizontal offset between adjacent rows in compact mode when counts match
+    const prevCount = rowIdx > 0 ? activeRows[rowIdx - 1].members.length : -1;
+    const nextCount = rowIdx + 1 < activeRows.length ? activeRows[rowIdx + 1].members.length : -1;
+    const needsParityStagger =
+      compactMode && count >= 2 && (count === prevCount || count === nextCount) && !hasDrumInRow;
+    const checkerboardShift = needsParityStagger ? (rowIdx % 2 === 0 ? -24 : 24) : 0;
+
+    const startX = 540 - span / 2 + checkerboardShift;
 
     let cumWeight = 0;
     let minX = 1080;
@@ -416,35 +519,33 @@ export function computeStageLayout(characters: CharacterConfig[]): ComputedStage
       const seed = (char.slotIndex + 1) * 17 + idx * 31 + rowDef.key.length * 13;
       const isDrum = char.instrumentType === 'drums';
 
-      // Natural organic offsets (smaller when row is very dense, zero horizontal shift for solo center)
-      const densityDamp = count >= 6 ? 0.55 : count >= 4 ? 0.8 : 1.0;
+      const densityDamp = compactMode ? 0.45 : count >= 6 ? 0.55 : count >= 4 ? 0.8 : 1.0;
       const jitterX =
-        count === 1 || isDrum ? 0 : Math.round(organicNoise(seed) * 20 * densityDamp);
-      // Curved horseshoe arc + staggered depth so musicians aren't standing on a rigid ruler line
+        count === 1 || isDrum ? 0 : Math.round(organicNoise(seed) * 18 * densityDamp);
       const normFromCenter = count <= 1 ? 0 : (frac - 0.5) * 2; // -1..+1
-      const arcCurve =
-        rowDef.key === 'back'
+      const arcCurve = compactMode
+        ? Math.round(normFromCenter * normFromCenter * 8)
+        : rowDef.key === 'back'
           ? Math.round(normFromCenter * normFromCenter * 18)
           : rowDef.key === 'front'
             ? Math.round(normFromCenter * normFromCenter * 14)
             : Math.round((1 - normFromCenter * normFromCenter) * -10);
       const jitterY = isDrum
-        ? -14
-        : Math.round(organicNoise(seed + 7) * 14 * densityDamp) + (idx % 2 === 0 ? -5 : 6);
+        ? -12
+        : Math.round(organicNoise(seed + 7) * 12 * densityDamp) + (idx % 2 === 0 ? -4 : 4);
 
       const rawX = count === 1 ? 540 : Math.round(startX + frac * span) + jitterX;
-      const x = Math.max(88, Math.min(992, rawX));
-      const y = Math.max(156, Math.min(408, rowY + arcCurve + jitterY));
+      const x = Math.max(compactMode ? 190 : 88, Math.min(compactMode ? 890 : 992, rawX));
+      const minYBound = rowCount === 4 ? 114 : 152;
+      const y = Math.max(minYBound, Math.min(408, rowY + arcCurve + jitterY));
 
-      // Subtle height/size personality variance (±6.5%)
-      const sizeVar = isDrum ? 1.04 : 1 + organicNoise(seed + 19) * 0.065;
+      const sizeVar = isDrum ? 1.04 : 1 + organicNoise(seed + 19) * 0.055;
       const finalScale = Number((scale * sizeVar).toFixed(3));
 
-      // Natural slight posture lean (inward-ish + organic quirk)
       const baseTilt = isDrum
         ? 0
-        : Number(((-normFromCenter * 2.2) + organicNoise(seed + 41) * 2.8).toFixed(1));
-      const groovePhase = Number((((organicNoise(seed + 53) + 1) / 2)).toFixed(3));
+        : Number((-normFromCenter * 2.1 + organicNoise(seed + 41) * 2.5).toFixed(1));
+      const groovePhase = Number(((organicNoise(seed + 53) + 1) / 2).toFixed(3));
 
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
@@ -466,29 +567,34 @@ export function computeStageLayout(characters: CharacterConfig[]): ComputedStage
       renderOrder++;
     });
 
-    // Add curved Bauhaus riser platform beneath the back row when multi-row
-    if (rowDef.key === 'back' && rowCount >= 2) {
-      const riserPad = Math.round(86 * scale);
-      const rx = Math.max(44, minX - riserPad);
-      const rw = Math.min(1080 - rx - 44, maxX - minX + riserPad * 2);
+    // Add Bauhaus riser platform beneath elevated rear row(s)
+    if ((rowDef.key === 'back2' || rowDef.key === 'back') && rowCount >= 2) {
+      const riserPad = Math.round(74 * scale);
+      const rx = Math.max(compactMode ? 140 : 44, minX - riserPad);
+      const rw = Math.min(
+        (compactMode ? 940 : 1036) - rx,
+        maxX - minX + riserPad * 2
+      );
       risers.push({
         x: rx,
-        y: Math.round(rowY + 64 * scale),
-        width: Math.max(240, rw),
+        y: Math.round(rowY + 62 * scale),
+        width: Math.max(220, rw),
       });
     }
-  }
+  });
 
-  // Sort painter's order by Y so staggered forward performers naturally overlap behind ones
+  // Sort painter's order by depth row then Y
   orderedCharIds.sort((a, b) => {
     const sa = slotsByCharId[a];
     const sb = slotsByCharId[b];
     if (sa.row !== sb.row) {
-      const rank = { back: 0, mid: 1, front: 2 };
+      const rank = { back2: 0, back: 1, mid: 2, front: 3 };
       return rank[sa.row] - rank[sb.row];
     }
     return sa.y - sb.y;
   });
 
-  return { slotsByCharId, orderedCharIds, risers, rowCount };
+  const stageHorizonY = rowCount === 4 ? 136 : 178;
+
+  return { slotsByCharId, orderedCharIds, risers, rowCount, stageHorizonY };
 }

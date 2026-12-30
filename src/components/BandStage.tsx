@@ -1,4 +1,12 @@
-import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   CharacterConfig,
   PlaybackSnapshot,
@@ -22,12 +30,85 @@ interface BandStageProps {
 
 type ViewBoxTuple = [number, number, number, number];
 
-function getCameraViewBox(performerCount: number): ViewBoxTuple {
-  if (performerCount <= 1) return [165, 168, 750, 412]; // Solo close-up (tight top, audience bodies flush at bottom)
-  if (performerCount <= 3) return [96, 134, 888, 446]; // Duo / Trio medium close-up
-  if (performerCount <= 6) return [40, 88, 1000, 494]; // Small combo
-  if (performerCount <= 10) return [0, 56, 1080, 526]; // Full band
-  return [-44, 34, 1168, 550]; // Large orchestra panoramic view
+function getCameraViewBox(
+  performerCount: number,
+  compactMode: boolean,
+  containerAspect: number
+): ViewBoxTuple {
+  let baseW: number;
+  let topY: number;
+  let bottomY: number;
+
+  if (compactMode) {
+    if (performerCount <= 1) {
+      baseW = 540;
+      topY = 148;
+      bottomY = 608;
+    } else if (performerCount <= 3) {
+      baseW = 630;
+      topY = 114;
+      bottomY = 612;
+    } else if (performerCount <= 6) {
+      baseW = 680;
+      topY = 78;
+      bottomY = 614;
+    } else if (performerCount <= 11) {
+      baseW = 720;
+      topY = 46;
+      bottomY = 616;
+    } else {
+      // 4 staggered checkerboard rows (12..16 performers)
+      baseW = 740;
+      topY = 12;
+      bottomY = 618;
+    }
+  } else {
+    if (performerCount <= 1) {
+      baseW = 750;
+      topY = 168;
+      bottomY = 580;
+    } else if (performerCount <= 3) {
+      baseW = 888;
+      topY = 134;
+      bottomY = 580;
+    } else if (performerCount <= 6) {
+      baseW = 1000;
+      topY = 88;
+      bottomY = 582;
+    } else if (performerCount <= 10) {
+      baseW = 1080;
+      topY = 56;
+      bottomY = 582;
+    } else {
+      baseW = 1168;
+      topY = 34;
+      bottomY = 584;
+    }
+  }
+
+  let vw = baseW;
+  let vh = bottomY - topY;
+  let vy = topY;
+
+  // If the container is taller than our base framing (e.g. tall mobile screen or dragged splitter),
+  // distribute extra height mostly downward into the 3-row audience pit so the band stays centered
+  // without a giant empty gray wall above the performers!
+  const safeAspect = Math.max(0.65, Math.min(3.2, containerAspect));
+  const baseAspect = vw / vh;
+  if (safeAspect < baseAspect) {
+    const targetH = vw / safeAspect;
+    const extraH = Math.min(180, targetH - vh);
+    vy = topY - extraH * 0.3;
+    vh = vh + extraH;
+  }
+
+  const vx = 540 - vw / 2;
+  return [
+    Number(vx.toFixed(1)),
+    Number(vy.toFixed(1)),
+    Number(vw.toFixed(1)),
+    Number(vh.toFixed(1)),
+  ];
 }
 
 interface AudienceMember {
@@ -42,7 +123,7 @@ interface AudienceMember {
   phase: number;
   bounceAmp: number;
   swayAmp: number;
-  layer: 'back' | 'front';
+  layer: 'back' | 'front' | 'fore';
 }
 
 // Organic, clustered, two-layer crowd in softer warm-gray low-light palette
@@ -82,6 +163,22 @@ const AUDIENCE_MEMBERS: AudienceMember[] = [
   { x: 1044, baseY: 511, scale: 0.96, tilt: -7, species: 'dog', earStyle: 'floppy', fill: '#5A5652', hat: 'cheer', phase: 0.44, bounceAmp: 9.5, swayAmp: 5, layer: 'front' },
   { x: 1152, baseY: 517, scale: 1.05, tilt: 5, species: 'cat', earStyle: 'pointy', fill: '#53504C', hat: 'none', phase: 0.2, bounceAmp: 9, swayAmp: 3.5, layer: 'front' },
   { x: 1260, baseY: 512, scale: 0.98, tilt: -4, species: 'dog', earStyle: 'floppy', fill: '#635F5A', hat: 'beret', phase: 0.37, bounceAmp: 8.5, swayAmp: 4, layer: 'front' },
+
+  // Third deep foreground crowd row (gives rich 3-row concert pit depth on mobile & tall stages)
+  { x: -100, baseY: 556, scale: 1.16, tilt: -5, species: 'cat', earStyle: 'pointy', fill: '#474440', hat: 'none', phase: 0.14, bounceAmp: 10, swayAmp: 4.5, layer: 'fore' },
+  { x: 12, baseY: 562, scale: 1.18, tilt: 6, species: 'dog', earStyle: 'floppy', fill: '#524E49', hat: 'beanie', phase: 0.42, bounceAmp: 9, swayAmp: 4, layer: 'fore' },
+  { x: 110, baseY: 554, scale: 1.12, tilt: -6, species: 'cat', earStyle: 'pointy', fill: '#43403D', hat: 'none', phase: 0.26, bounceAmp: 10.5, swayAmp: 4.5, layer: 'fore' },
+  { x: 196, baseY: 564, scale: 1.2, tilt: 4, species: 'dog', earStyle: 'perky', fill: '#4F4C48', hat: 'none', phase: 0.61, bounceAmp: 9.5, swayAmp: 3.5, layer: 'fore' },
+  { x: 288, baseY: 552, scale: 1.14, tilt: -7, species: 'cat', earStyle: 'pointy', fill: '#494642', hat: 'headphones', phase: 0.08, bounceAmp: 11, swayAmp: 5, layer: 'fore' },
+  { x: 382, baseY: 560, scale: 1.18, tilt: 5, species: 'dog', earStyle: 'floppy', fill: '#57534E', hat: 'none', phase: 0.35, bounceAmp: 9, swayAmp: 4, layer: 'fore' },
+  { x: 472, baseY: 553, scale: 1.12, tilt: -4, species: 'cat', earStyle: 'pointy', fill: '#44413E', hat: 'beret', phase: 0.54, bounceAmp: 10.5, swayAmp: 4.5, layer: 'fore' },
+  { x: 562, baseY: 564, scale: 1.22, tilt: 6, species: 'dog', earStyle: 'perky', fill: '#4E5461', hat: 'cheer', phase: 0.19, bounceAmp: 11.5, swayAmp: 5, layer: 'fore' },
+  { x: 658, baseY: 554, scale: 1.15, tilt: -6, species: 'cat', earStyle: 'pointy', fill: '#4B4844', hat: 'none', phase: 0.47, bounceAmp: 10, swayAmp: 4, layer: 'fore' },
+  { x: 744, baseY: 562, scale: 1.18, tilt: 5, species: 'dog', earStyle: 'floppy', fill: '#55504B', hat: 'lightstick', phase: 0.03, bounceAmp: 11, swayAmp: 4.5, layer: 'fore' },
+  { x: 836, baseY: 552, scale: 1.12, tilt: -5, species: 'cat', earStyle: 'pointy', fill: '#464340', hat: 'none', phase: 0.31, bounceAmp: 9.5, swayAmp: 4, layer: 'fore' },
+  { x: 924, baseY: 561, scale: 1.2, tilt: 7, species: 'dog', earStyle: 'floppy', fill: '#564E4A', hat: 'beanie', phase: 0.64, bounceAmp: 10, swayAmp: 4.5, layer: 'fore' },
+  { x: 1018, baseY: 555, scale: 1.14, tilt: -4, species: 'cat', earStyle: 'pointy', fill: '#484541', hat: 'none', phase: 0.22, bounceAmp: 9.5, swayAmp: 4, layer: 'fore' },
+  { x: 1120, baseY: 560, scale: 1.18, tilt: 5, species: 'dog', earStyle: 'perky', fill: '#514D48', hat: 'none', phase: 0.49, bounceAmp: 9, swayAmp: 3.5, layer: 'fore' },
 ];
 
 const CAT_SOUNDS = ['MEOW!', 'PRRR!', 'NYAA!', 'BAP!'];
@@ -89,15 +186,40 @@ const DOG_SOUNDS = ['WOOF!', 'ARF!', 'BARK!', 'THUMP!'];
 
 export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
   ({ characters, tracks, selectedCharacterId, accentMode, onSelectCharacter }, ref) => {
+    const wrapRef = useRef<HTMLDivElement | null>(null);
     const svgRef = useRef<SVGSVGElement | null>(null);
     const domMapRef = useRef<Map<string, CharacterDomRefs>>(new Map());
     const audienceRefs = useRef<Array<SVGGElement | null>>([]);
     const spotlightRefs = useRef<Array<SVGPolygonElement | null>>([]);
 
-    const stageLayout = useMemo(() => computeStageLayout(characters), [characters]);
+    const [containerAspect, setContainerAspect] = useState<number>(() =>
+      typeof window !== 'undefined' && window.innerWidth <= 980 ? 1.15 : 1.95
+    );
+
+    useEffect(() => {
+      const el = wrapRef.current;
+      if (!el) return;
+      const syncAspect = () => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 40 && rect.height > 40) {
+          const next = Number((rect.width / rect.height).toFixed(3));
+          setContainerAspect((prev) => (Math.abs(prev - next) > 0.02 ? next : prev));
+        }
+      };
+      syncAspect();
+      const observer = new ResizeObserver(syncAspect);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }, []);
+
+    const compactMode = containerAspect < 1.45;
+    const stageLayout = useMemo(
+      () => computeStageLayout(characters, compactMode),
+      [characters, compactMode]
+    );
     const targetViewBox = useMemo(
-      () => getCameraViewBox(characters.length),
-      [characters.length]
+      () => getCameraViewBox(characters.length, compactMode, containerAspect),
+      [characters.length, compactMode, containerAspect]
     );
     const currentViewBoxRef = useRef<ViewBoxTuple>(targetViewBox);
     const targetViewBoxRef = useRef<ViewBoxTuple>(targetViewBox);
@@ -725,8 +847,14 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
       ? (selectedChar?.instrumentType === 'drums' ? 24 : 16) * selectedSlot.scale
       : 16;
 
+    const lampY = stageLayout.rowCount === 4 ? 14 : 42;
+    const lampXs = compactMode ? [310, 540, 770] : [220, 540, 860];
+    const horizonY = stageLayout.stageHorizonY;
+    const emblemX = compactMode ? 204 : 30;
+    const emblemY = stageLayout.rowCount === 4 ? 26 : 70;
+
     return (
-      <div className="stage-svg-wrap">
+      <div ref={wrapRef} className="stage-svg-wrap">
         <svg
           ref={svgRef}
           viewBox={targetViewBox.join(' ')}
@@ -820,24 +948,24 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
           {/* === BRIGHT CENTER STAGE HIGHLIGHT POOL === */}
           <ellipse cx="540" cy="285" rx="760" ry="330" fill="url(#stageHighlightPool)" />
 
-          {/* === WIDE, TALL ILLUMINATED STAGE FLOOR DECK (y=178..456 so every row stands ON stage) === */}
-          <rect x="-900" y="178" width="2880" height="280" fill="url(#stageDeckGrad)" />
+          {/* === WIDE, TALL ILLUMINATED STAGE FLOOR DECK (adapts to 3 or 4 rows so everyone stands ON stage) === */}
+          <rect x="-900" y={horizonY} width="2880" height={458 - horizonY} fill="url(#stageDeckGrad)" />
           {/* Crisp stage rear horizon line + subtle perspective baseboard */}
-          <line x1="-900" y1="178" x2="1980" y2="178" stroke="#BDB29F" strokeWidth="1.6" opacity="0.8" />
-          <line x1="-900" y1="184" x2="1980" y2="184" stroke="#FFFBF0" strokeWidth="1.2" opacity="0.55" />
+          <line x1="-900" y1={horizonY} x2="1980" y2={horizonY} stroke="#BDB29F" strokeWidth="1.6" opacity="0.8" />
+          <line x1="-900" y1={horizonY + 6} x2="1980" y2={horizonY + 6} stroke="#FFFBF0" strokeWidth="1.2" opacity="0.55" />
 
           {/* Crisp Bauhaus backdrop graphics inside the lit zone */}
           <circle cx="540" cy="260" r="172" fill="none" stroke="#DFD5C2" strokeWidth="2" opacity="0.65" />
           <line x1="540" y1="-200" x2="540" y2="456" stroke="#DBD1BD" strokeWidth="1.4" opacity="0.32" />
 
           {/* Bauhaus Primary Corner Emblem on Stage Backdrop */}
-          <rect x="30" y="70" width="14" height="14" rx="2" fill="#E04328" />
-          <circle cx="58" cy="77" r="7" fill="#1B4FA0" />
-          <polygon points="78,70 87,84 69,84" fill="#DFA31A" />
+          <rect x={emblemX} y={emblemY} width="14" height="14" rx="2" fill="#E04328" />
+          <circle cx={emblemX + 28} cy={emblemY + 7} r="7" fill="#1B4FA0" />
+          <polygon points={`${emblemX + 48},${emblemY} ${emblemX + 57},${emblemY + 14} ${emblemX + 39},${emblemY + 14}`} fill="#DFA31A" />
 
           {/* Stage Overhead Truss Lamps (snug above performers with reduced top gap) */}
-          {[220, 540, 860].map((lx) => (
-            <g key={lx} transform={`translate(${lx}, 42)`}>
+          {lampXs.map((lx) => (
+            <g key={lx} transform={`translate(${lx}, ${lampY})`}>
               <rect x="-24" y="-8" width="48" height="12" rx="4" fill="#46433F" stroke="#6E6A64" strokeWidth="1.4" />
               <ellipse cx="0" cy="5" rx="14" ry="2.8" fill="#FFF9E6" />
             </g>
@@ -848,7 +976,7 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
             ref={(el) => {
               spotlightRefs.current[0] = el;
             }}
-            points="204,48 236,48 470,456 10,456"
+            points={`${lampXs[0] - 16},${lampY + 6} ${lampXs[0] + 16},${lampY + 6} ${lampXs[0] + 220},456 ${lampXs[0] - 200},456`}
             fill="url(#beamAccentGrad)"
             opacity="0.14"
           />
@@ -856,7 +984,7 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
             ref={(el) => {
               spotlightRefs.current[1] = el;
             }}
-            points="516,48 564,48 850,456 230,456"
+            points={`${lampXs[1] - 24},${lampY + 6} ${lampXs[1] + 24},${lampY + 6} ${lampXs[1] + 300},456 ${lampXs[1] - 300},456`}
             fill="url(#beamWarmGrad)"
             opacity="0.22"
           />
@@ -864,7 +992,7 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
             ref={(el) => {
               spotlightRefs.current[2] = el;
             }}
-            points="844,48 876,48 1070,456 610,456"
+            points={`${lampXs[2] - 16},${lampY + 6} ${lampXs[2] + 16},${lampY + 6} ${lampXs[2] + 200},456 ${lampXs[2] - 220},456`}
             fill="url(#beamAccentGrad)"
             opacity="0.14"
           />
@@ -947,11 +1075,11 @@ export const BandStage = forwardRef<BandStageHandle, BandStageProps>(
           {selectedSlot && (
             <g className="selection-spotlight-beam" pointerEvents="none">
               <polygon
-                points={`${selectedSlot.x - 24},38 ${selectedSlot.x + 24},38 ${selectedSlot.x + selectedPoolRx},${selectedFeetY} ${selectedSlot.x - selectedPoolRx},${selectedFeetY}`}
+                points={`${selectedSlot.x - 24},${lampY - 4} ${selectedSlot.x + 24},${lampY - 4} ${selectedSlot.x + selectedPoolRx},${selectedFeetY} ${selectedSlot.x - selectedPoolRx},${selectedFeetY}`}
                 fill="url(#selectSpotlightCone)"
               />
               {/* Crisp lamp flare at top of spotlight */}
-              <ellipse cx={selectedSlot.x} cy="44" rx="18" ry="4" fill="#FFFDF2" opacity="0.92" />
+              <ellipse cx={selectedSlot.x} cy={lampY + 2} rx="18" ry="4" fill="#FFFDF2" opacity="0.92" />
             </g>
           )}
 

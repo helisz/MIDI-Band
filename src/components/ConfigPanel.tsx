@@ -139,6 +139,33 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   onChangeMasterVolume,
 }) => {
   const [tab, setTab] = useState<'tracks' | 'band' | 'theme'>('band');
+  const [sheetHeightVh, setSheetHeightVh] = useState<number>(66.67);
+  const sheetDragRef = React.useRef<{ startY: number; startVh: number } | null>(null);
+
+  const handleSheetDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (window.innerWidth > 980) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    sheetDragRef.current = { startY: e.clientY, startVh: sheetHeightVh };
+  };
+
+  const handleSheetDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!sheetDragRef.current) return;
+    const dy = sheetDragRef.current.startY - e.clientY;
+    const deltaVh = (dy / Math.max(320, window.innerHeight)) * 100;
+    const nextVh = Math.max(34, Math.min(92, sheetDragRef.current.startVh + deltaVh));
+    setSheetHeightVh(Number(nextVh.toFixed(1)));
+  };
+
+  const handleSheetDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!sheetDragRef.current) return;
+    sheetDragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
 
   const stageLayout = useMemo(() => computeStageLayout(characters), [characters]);
   const orderedChars = useMemo(() => {
@@ -158,9 +185,19 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   const themeColor = ACCENT_THEMES[accentMode].primary;
 
   return (
-    <aside className={`config-drawer ${isOpen ? 'open' : 'closed'}`}>
-      {/* Mobile compact slide-out header bar */}
-      <div className="mobile-drawer-head">
+    <aside
+      className={`config-drawer ${isOpen ? 'open' : 'closed'}`}
+      style={{ '--sheet-height': `${sheetHeightVh}dvh` } as React.CSSProperties}
+    >
+      {/* Mobile compact bottom-sheet drag header (height resizable!) */}
+      <div
+        className="mobile-drawer-head"
+        onPointerDown={handleSheetDragStart}
+        onPointerMove={handleSheetDragMove}
+        onPointerUp={handleSheetDragEnd}
+        onPointerCancel={handleSheetDragEnd}
+        title="上下拖动调整配置窗口高度"
+      >
         <span className="mobile-drawer-title">配置</span>
         <button
           type="button"

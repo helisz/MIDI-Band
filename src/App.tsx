@@ -17,6 +17,7 @@ import {
   CoatPalette,
   EyeStyle,
   LibrarySongItem,
+  MidiFolderItem,
   OutfitStyle,
   ParsedSong,
   SoundbankStyle,
@@ -40,6 +41,14 @@ import {
   loadOrParseLibrarySong,
   storeCustomParsedSong,
 } from './engine/midiLibrary';
+import {
+  createSupabaseFolder,
+  deleteSupabaseFolder,
+  deleteSupabaseMidiFile,
+  fetchSupabaseLibrary,
+  uploadMidiToSupabase,
+} from './engine/supabaseMidiLibrary';
+import { isSupabaseConfigured } from './lib/supabase';
 import { MidiAudioEngine } from './engine/audioEngine';
 import { BandStage, BandStageHandle } from './components/BandStage';
 import {
@@ -48,6 +57,7 @@ import {
 } from './components/PianoRollCanvas';
 import { ConfigPanel } from './components/ConfigPanel';
 import { MobileTopbarPanel, SongPickerMenu, SoundbankMenu } from './components/TopbarMenus';
+import { MidiLibraryModal } from './components/MidiLibraryModal';
 
 const STORAGE_KEY_LOOKS = 'bauhaus-midi-band-looks-v2';
 const STORAGE_KEY_ACCENT = 'bauhaus-midi-band-accent-v1';
@@ -61,6 +71,25 @@ function formatTimecode(sec: number): string {
   const whole = Math.floor(rem);
   const hundredths = Math.floor((rem - whole) * 100);
   return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`;
+}
+
+/**
+ * Computes an adaptive Band/Roll height ratio based on the song's performer count
+ * so solos/trios give more room to the Roll while big 12–16 piece orchestras get a taller stage.
+ */
+function getAdaptiveStageRatio(performerCount: number, isMobile: boolean): number {
+  if (isMobile) {
+    if (performerCount <= 1) return 0.38;
+    if (performerCount <= 3) return 0.42;
+    if (performerCount <= 6) return 0.47;
+    if (performerCount <= 11) return 0.52;
+    return 0.58;
+  }
+  if (performerCount <= 1) return 0.44;
+  if (performerCount <= 3) return 0.48;
+  if (performerCount <= 6) return 0.52;
+  if (performerCount <= 11) return 0.56;
+  return 0.6;
 }
 
 function loadSavedLookPrefs(): Record<number, CharacterLookPref> {
@@ -121,16 +150,20 @@ export function App() {
   const progressFillRef = useRef<HTMLDivElement | null>(null);
 
   const [song, setSong] = useState<ParsedSong | null>(null);
+  const [libraryFolders, setLibraryFolders] = useState<MidiFolderItem[]>([]);
   const [librarySongs, setLibrarySongs] = useState<LibrarySongItem[]>([]);
   const [selectedSongId, setSelectedSongId] = useState<string>('');
   const [isScanningLibrary, setIsScanningLibrary] = useState<boolean>(false);
+  const [libraryModalOpen, setLibraryModalOpen] = useState<boolean>(false);
+  const [isUploadingToCloud, setIsUploadingToCloud] = useState<boolean>(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [tracks, setTracks] = useState<TrackConfig[]>([]);
   const [lookPrefs, setLookPrefs] = useState<Record<number, CharacterLookPref>>(loadSavedLookPrefs);
   const [characters, setCharacters] = useState<CharacterConfig[]>([]);
   const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
-  const [loadingText, setLoadingText] = useState<string>('正在加载 MIDI...');
+  const [loadingText, setLoadingText] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(() =>
@@ -138,7 +171,9 @@ export function App() {
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const topToolbarRef = useRef<HTMLElement | null>(null);
-  const [stageRatio, setStageRatio] = useState(0.56);
+  const [stageRatio, setStageRatio] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth <= 980 ? 0.5 : 0.56
+  );
   const [isResizingSplit, setIsResizingSplit] = useState(false);
   const panelsContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -191,6 +226,8 @@ export function App() {
     setSelectedCharacterId((prevId) =>
       prevId && nextChars.some((c) => c.id === prevId) ? prevId : null
     );
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 980;
+    setStageRatio(getAdaptiveStageRatio(nextChars.length, isMobile));
     engineRef.current?.loadSong(parsed, parsed.tracks);
     rollRef.current?.clearParticles();
   }, []);
@@ -207,7 +244,7 @@ export function App() {
   const selectLibrarySong = useCallback(
     async (item: LibrarySongItem) => {
       setSelectedSongId(item.id);
-      if (item.source === 'folder') {
+      if (item.source === 'folder' || item.source === 'supabase') {
         try {
           localStorage.setItem(STORAGE_KEY_LAST_SONG, item.id);
         } catch {
@@ -255,10 +292,32 @@ export function App() {
   const scanAndHydrateLibrary = useCallback(
     async (autoLoadFirst: boolean) => {
       setIsScanningLibrary(true);
+      setLibraryError(null);
       try {
+        // Primary: Supabase Cloud MIDI Library (1-level folders + metadata)
+        if (isSupabaseConfigured) {
+          const { folders, songs } = await fetchSupabaseLibrary();
+          setLibraryFolders(folders);
+          setLibrarySongs((prev) => {
+            const uploaded = prev.filter((p) => p.source === 'uploaded');
+            return [...songs, ...uploaded];
+          });
+
+          if (autoLoadFirst && songs.length > 0) {
+            const savedSongId = loadSavedLastSongId();
+            const firstToLoad =
+              (savedSongId ? songs.find((d) => d.id === savedSongId) : undefined) ||
+              songs[0];
+            await selectLibrarySong(firstToLoad);
+          } else {
+            setLoadingText('');
+          }
+          return;
+        }
+
+        // Fallback: local midi_files/ manifest when Supabase env vars are not set
         const discovered = await fetchMidiFolderManifest();
 
-        // Merge with any previously uploaded local files and already-ready metadata
         setLibrarySongs((prev) => {
           const uploaded = prev.filter((p) => p.source === 'uploaded');
           const prevByKey = new Map(prev.map((p) => [p.cacheKey, p]));
@@ -271,7 +330,6 @@ export function App() {
           return [...mergedFolder, ...uploaded];
         });
 
-        // Restore last selected song if it still exists in folder; otherwise default to the first song
         let firstToLoad: LibrarySongItem | undefined;
         if (autoLoadFirst && discovered.length > 0) {
           const savedSongId = loadSavedLastSongId();
@@ -281,7 +339,6 @@ export function App() {
           await selectLibrarySong(firstToLoad);
         }
 
-        // Background-parse remaining uncached folder MIDI files sequentially (never re-parsing cached ones!)
         for (const item of discovered) {
           if (firstToLoad && item.id === firstToLoad.id) continue;
           try {
@@ -297,11 +354,101 @@ export function App() {
             updateSongItemMeta(item.id, { status: 'error' });
           }
         }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLibraryError(msg);
       } finally {
         setIsScanningLibrary(false);
       }
     },
     [selectLibrarySong, updateSongItemMeta]
+  );
+
+  const handleCreateCloudFolder = useCallback(async (name: string, parentPath: string) => {
+    setLibraryError(null);
+    const created = await createSupabaseFolder(name, parentPath);
+    setLibraryFolders((prev) => {
+      if (prev.some((f) => f.path === created.path)) return prev;
+      return [...prev, created].sort((a, b) =>
+        a.path.localeCompare(b.path, undefined, { sensitivity: 'base' })
+      );
+    });
+  }, []);
+
+  const handleUploadFilesToLibrary = useCallback(
+    async (files: FileList | File[], folderPath: string) => {
+      const list = Array.from(files).filter((f) => /\.mid(i)?$/i.test(f.name));
+      if (list.length === 0) {
+        setLibraryError('请选择 .mid 或 .midi 格式文件');
+        return;
+      }
+      setLibraryError(null);
+      setIsUploadingToCloud(true);
+      try {
+        let lastUploaded: { item: LibrarySongItem; parsed: ParsedSong } | null = null;
+        for (const file of list) {
+          const res = await uploadMidiToSupabase(file, folderPath);
+          lastUploaded = res;
+          setLibrarySongs((prev) => [res.item, ...prev]);
+          if (folderPath) {
+            setLibraryFolders((prev) =>
+              prev.map((f) =>
+                folderPath === f.path || folderPath.startsWith(`${f.path}/`)
+                  ? { ...f, songCount: f.songCount + 1 }
+                  : f
+              )
+            );
+          }
+        }
+        if (lastUploaded && !song) {
+          setSelectedSongId(lastUploaded.item.id);
+          applyParsedSong(lastUploaded.parsed);
+        }
+      } catch (err) {
+        setLibraryError(err instanceof Error ? err.message : '上传失败');
+      } finally {
+        setIsUploadingToCloud(false);
+      }
+    },
+    [applyParsedSong, song]
+  );
+
+  const handleDeleteCloudFolder = useCallback(async (folder: MidiFolderItem) => {
+    setLibraryError(null);
+    await deleteSupabaseFolder(folder);
+    const prefixSlash = `${folder.path}/`;
+    setLibraryFolders((prev) =>
+      prev.filter((f) => f.path !== folder.path && !f.path.startsWith(prefixSlash))
+    );
+    setLibrarySongs((prev) =>
+      prev.filter(
+        (s) =>
+          (s.folderPath || '') !== folder.path &&
+          !(s.folderPath || '').startsWith(prefixSlash)
+      )
+    );
+  }, []);
+
+  const handleDeleteCloudSong = useCallback(
+    async (target: LibrarySongItem) => {
+      setLibraryError(null);
+      await deleteSupabaseMidiFile(target);
+      setLibrarySongs((prev) => prev.filter((s) => s.id !== target.id));
+      const fp = target.folderPath || '';
+      if (fp) {
+        setLibraryFolders((prev) =>
+          prev.map((f) =>
+            fp === f.path || fp.startsWith(`${f.path}/`)
+              ? { ...f, songCount: Math.max(0, f.songCount - 1) }
+              : f
+          )
+        );
+      }
+      if (selectedSongId === target.id) {
+        setSelectedSongId('');
+      }
+    },
+    [selectedSongId]
   );
 
   // Auto-discover MIDI folder on mount & pre-populate cache
@@ -662,20 +809,42 @@ export function App() {
             <span className="b-tr" />
           </div>
           <div className="brand-text">
-            <h1 className="brand-title">BAUHAUS BAND</h1>
+            <h1 className="brand-title">
+              <span>BAUHAUS</span>
+              <span>BAND</span>
+            </h1>
           </div>
         </div>
 
         {/* Desktop inline controls (hidden on <= 980px, replaced by single-layer MobileTopbarPanel) */}
         <div className="toolbar-controls">
-          <SongPickerMenu
-            songs={librarySongs}
-            selectedSongId={selectedSongId}
-            isScanning={isScanningLibrary}
-            onSelectSong={(item) => void selectLibrarySong(item)}
-            onRescanFolder={() => void scanAndHydrateLibrary(false)}
-            onImportClick={() => fileInputRef.current?.click()}
-          />
+          {isSupabaseConfigured ? (
+            <button
+              type="button"
+              className="dropdown-trigger song-dropdown-btn"
+              onClick={() => setLibraryModalOpen(true)}
+              title="打开云端曲库（文件夹 / 列表 / 轮播）"
+            >
+              <Music size={14} className="trigger-icon" />
+              <span className="trigger-label">
+                {librarySongs.find((s) => s.id === selectedSongId)?.title ||
+                  (librarySongs.length > 0 ? '选择云端曲目' : '打开曲库上传 MIDI')}
+              </span>
+              <span className="trigger-badge">
+                {libraryFolders.length > 0 ? `${libraryFolders.length}夹·` : ''}
+                {librarySongs.length}首
+              </span>
+            </button>
+          ) : (
+            <SongPickerMenu
+              songs={librarySongs}
+              selectedSongId={selectedSongId}
+              isScanning={isScanningLibrary}
+              onSelectSong={(item) => void selectLibrarySong(item)}
+              onRescanFolder={() => void scanAndHydrateLibrary(false)}
+              onImportClick={() => fileInputRef.current?.click()}
+            />
+          )}
 
           <SoundbankMenu
             soundbank={soundbank}
@@ -741,6 +910,11 @@ export function App() {
             selectedSongId={selectedSongId}
             soundbank={soundbank}
             isScanning={isScanningLibrary}
+            isCloudMode={isSupabaseConfigured}
+            onOpenLibraryModal={() => {
+              setMobileMenuOpen(false);
+              setLibraryModalOpen(true);
+            }}
             onSelectSong={(item) => void selectLibrarySong(item)}
             onChangeSoundbank={setSoundbank}
             onRescanFolder={() => void scanAndHydrateLibrary(false)}
@@ -981,6 +1155,25 @@ export function App() {
           }}
         />
       </main>
+
+      {/* Supabase Cloud MIDI Library Browser (1-level folders, List & Carousel views, Passcode delete) */}
+      <MidiLibraryModal
+        open={libraryModalOpen}
+        isCloudMode={isSupabaseConfigured}
+        folders={libraryFolders}
+        songs={librarySongs}
+        selectedSongId={selectedSongId}
+        loading={isScanningLibrary}
+        uploading={isUploadingToCloud}
+        errorMsg={libraryError}
+        onClose={() => setLibraryModalOpen(false)}
+        onRefresh={() => void scanAndHydrateLibrary(false)}
+        onSelectSong={(item) => void selectLibrarySong(item)}
+        onCreateFolder={handleCreateCloudFolder}
+        onUploadFiles={handleUploadFilesToLibrary}
+        onDeleteFolder={handleDeleteCloudFolder}
+        onDeleteSong={handleDeleteCloudSong}
+      />
     </div>
   );
 }

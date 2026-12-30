@@ -256,6 +256,8 @@ interface MobileTopbarPanelProps {
   selectedSongId: string;
   soundbank: SoundbankStyle;
   isScanning: boolean;
+  isCloudMode?: boolean;
+  onOpenLibraryModal?: () => void;
   onSelectSong: (song: LibrarySongItem) => void;
   onChangeSoundbank: (style: SoundbankStyle) => void;
   onRescanFolder: () => void;
@@ -271,6 +273,8 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
   selectedSongId,
   soundbank,
   isScanning,
+  isCloudMode = false,
+  onOpenLibraryModal,
   onSelectSong,
   onChangeSoundbank,
   onRescanFolder,
@@ -381,9 +385,19 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
               disabled={isScanning}
             >
               <FolderSync size={12} className={isScanning ? 'spin-icon' : ''} />
-              <span>{isScanning ? '扫描中...' : '扫描目录'}</span>
+              <span>{isScanning ? '刷新中...' : isCloudMode ? '刷新云端' : '扫描目录'}</span>
             </button>
-            <span className="mobile-panel-hint">已解析曲目自动缓存</span>
+            {onOpenLibraryModal ? (
+              <button
+                type="button"
+                className="dropdown-mini-btn"
+                onClick={onOpenLibraryModal}
+              >
+                <span>文件夹 / 轮播 →</span>
+              </button>
+            ) : (
+              <span className="mobile-panel-hint">已解析曲目自动缓存</span>
+            )}
           </div>
         </>
       )}

@@ -14,3 +14,9 @@ dist/
 *.log
 .env
 .env.*
+
+# Local MP3-to-MIDI converter artifacts
+tools/mp3_to_midi/.venv/
+tools/mp3_to_midi/output/
+tools/mp3_to_midi/staging/
+tools/mp3_to_midi/__pycache__/

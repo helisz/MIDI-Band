@@ -28,9 +28,30 @@ interface MidiManifestEntry {
   fileName: string;
   title: string;
   url: string;
+  audioUrl?: string;
+  audioFileName?: string;
   size: number;
   mtimeMs: number;
   sourceDir: string;
+}
+
+const AUDIO_EXT_RE = /\.(mp3|m4a|wav|ogg|aac)$/i;
+
+function normalizeStem(fileName: string): string {
+  return fileName
+    .replace(/\.(mid|midi|mp3|m4a|wav|ogg|aac)$/i, '')
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ')
+    .trim();
+}
+
+function getLocalAudioMime(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.m4a') || lower.endsWith('.aac')) return 'audio/mp4';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  return 'audio/midi';
 }
 
 function cleanMidiTitle(fileName: string): string {
@@ -48,6 +69,30 @@ function scanMidiFolders(rootDir: string): MidiManifestEntry[] {
   ];
 
   const byFileName = new Map<string, MidiManifestEntry>();
+  const audioByStem = new Map<string, { fileName: string; dir: string }>();
+
+  for (const { dir } of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    let files: string[] = [];
+    try {
+      files = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const fileName of files) {
+      if (!AUDIO_EXT_RE.test(fileName)) continue;
+      const stem = normalizeStem(fileName);
+      if (audioByStem.has(stem)) continue;
+      const fullPath = path.join(dir, fileName);
+      try {
+        if (fs.statSync(fullPath).isFile()) {
+          audioByStem.set(stem, { fileName, dir });
+        }
+      } catch {
+        // skip
+      }
+    }
+  }
 
   for (const { dir, label } of dirs) {
     if (!fs.existsSync(dir)) continue;
@@ -65,11 +110,14 @@ function scanMidiFolders(rootDir: string): MidiManifestEntry[] {
       try {
         const stat = fs.statSync(fullPath);
         if (!stat.isFile()) continue;
+        const pairedAudio = audioByStem.get(normalizeStem(fileName));
         byFileName.set(fileName, {
           id: `midi-${fileName}`,
           fileName,
           title: cleanMidiTitle(fileName),
           url: `midi/${encodeURIComponent(fileName)}`,
+          audioUrl: pairedAudio ? `midi/${encodeURIComponent(pairedAudio.fileName)}` : undefined,
+          audioFileName: pairedAudio?.fileName,
           size: stat.size,
           mtimeMs: Math.round(stat.mtimeMs),
           sourceDir: label,
@@ -116,8 +164,25 @@ function midiLibraryPlugin(): Plugin {
             ];
             for (const filePath of candidates) {
               if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-                res.setHeader('Content-Type', 'audio/midi');
+                const stat = fs.statSync(filePath);
+                const mime = getLocalAudioMime(decodedName);
+                const range = req.headers.range;
+                res.setHeader('Content-Type', mime);
+                res.setHeader('Accept-Ranges', 'bytes');
                 res.setHeader('Cache-Control', 'no-cache');
+                if (range && AUDIO_EXT_RE.test(decodedName)) {
+                  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+                  if (match) {
+                    const start = match[1] ? parseInt(match[1], 10) : 0;
+                    const end = match[2] ? Math.min(parseInt(match[2], 10), stat.size - 1) : stat.size - 1;
+                    res.statusCode = 206;
+                    res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+                    res.setHeader('Content-Length', String(end - start + 1));
+                    fs.createReadStream(filePath, { start, end }).pipe(res);
+                    return;
+                  }
+                }
+                res.setHeader('Content-Length', String(stat.size));
                 fs.createReadStream(filePath).pipe(res);
                 return;
               }
@@ -136,7 +201,7 @@ function midiLibraryPlugin(): Plugin {
         source: JSON.stringify({ files: entries }, null, 2),
       });
 
-      // Ensure any file only inside midi_files/ is also emitted into dist/midi/
+      // Ensure any file only inside midi_files/ (MIDI + companion audio) is also emitted into dist/midi/
       for (const entry of entries) {
         const pubPath = path.resolve(rootDir, 'public/midi', entry.fileName);
         if (!fs.existsSync(pubPath)) {
@@ -147,6 +212,19 @@ function midiLibraryPlugin(): Plugin {
               fileName: `midi/${entry.fileName}`,
               source: fs.readFileSync(srcPath),
             });
+          }
+        }
+        if (entry.audioFileName) {
+          const pubAudio = path.resolve(rootDir, 'public/midi', entry.audioFileName);
+          if (!fs.existsSync(pubAudio)) {
+            const srcAudio = path.resolve(rootDir, 'midi_files', entry.audioFileName);
+            if (fs.existsSync(srcAudio)) {
+              this.emitFile({
+                type: 'asset',
+                fileName: `midi/${entry.audioFileName}`,
+                source: fs.readFileSync(srcAudio),
+              });
+            }
           }
         }
       }

@@ -181,6 +181,17 @@ export interface TranslationDict {
   globalSoundbankLabel: string;
   soundbankHintAuto: string;
   soundbankHintOverride: string;
+  audioModeLabel: string;
+  audioModeOriginal: string;
+  audioModeMidi: string;
+  audioModeOriginalShort: string;
+  audioModeMidiShort: string;
+  audioModeOriginalHint: string;
+  audioModeMidiHint: string;
+  originalAudioBadge: string;
+  audioModeToggleTitle: string;
+  selectMidiOrAudioFilesErr: string;
+  attachedAudioToast: string;
   loadMidiFirstHint: string;
   drumChannelSub: string;
   notesWord: string;
@@ -276,7 +287,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     parseRetry: 'Parse failed — tap to retry',
     pendingParse: 'Pending',
     autoCacheHint: 'Parsed tracks cached automatically',
-    cloudLibraryRoot: 'Cloud Library',
+    cloudLibraryRoot: 'Cloud Album',
     localLibraryRoot: 'Local Library',
     listView: 'List',
     carouselView: 'Carousel',
@@ -353,6 +364,18 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     globalSoundbankLabel: 'Global MIDI Soundbank',
     soundbankHintAuto: 'Per-track synth active',
     soundbankHintOverride: 'Overrides all tracks',
+    audioModeLabel: 'Audio Source',
+    audioModeOriginal: 'Original MP3',
+    audioModeMidi: 'MIDI Synth',
+    audioModeOriginalShort: 'MP3',
+    audioModeMidiShort: 'MIDI',
+    audioModeOriginalHint: 'Playing original audio synced to MIDI band animation',
+    audioModeMidiHint: 'Playing synthesized MIDI soundbank',
+    originalAudioBadge: 'MP3',
+    audioModeToggleTitle: 'Switch between Original MP3 audio and MIDI Synth',
+    selectMidiOrAudioFilesErr:
+      'Please select .mid files (optionally paired with matching .mp3/.wav/.m4a audio).',
+    attachedAudioToast: 'Original audio paired to matching MIDI track',
     loadMidiFirstHint: 'Load a MIDI score first',
     drumChannelSub: 'CH 10 · Percussion Kit',
     notesWord: 'notes',
@@ -536,7 +559,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     parseRetry: '解析失败，点击重试',
     pendingParse: '待解析',
     autoCacheHint: '已解析曲目自动缓存',
-    cloudLibraryRoot: '云端曲库',
+    cloudLibraryRoot: 'Cloud Album',
     localLibraryRoot: '本地曲库',
     listView: '列表',
     carouselView: '轮播',
@@ -612,6 +635,18 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     globalSoundbankLabel: '整体 MIDI 音色库 (Global Soundbank)',
     soundbankHintAuto: '单轨可独立微调',
     soundbankHintOverride: '全局覆盖所有音轨',
+    audioModeLabel: '播放音源',
+    audioModeOriginal: '原声 MP3',
+    audioModeMidi: 'MIDI 合成',
+    audioModeOriginalShort: '原声',
+    audioModeMidiShort: 'MIDI',
+    audioModeOriginalHint: '播放原版音频，同时由多轨 MIDI 同步驱动猫狗乐队',
+    audioModeMidiHint: '使用内置 MIDI 合成器音色演奏',
+    originalAudioBadge: '原声',
+    audioModeToggleTitle: '切换原声 MP3 与 MIDI 合成音色',
+    selectMidiOrAudioFilesErr:
+      '请选择 .mid 乐谱（可同时选择同名 .mp3 / .wav / .m4a 原声音频）',
+    attachedAudioToast: '原声音频已自动配对到对应曲目',
     loadMidiFirstHint: '请先加载一首 MIDI 乐曲',
     drumChannelSub: 'CH 10 · 打击乐鼓组',
     notesWord: '音符',

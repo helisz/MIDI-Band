@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   AccessoryType,
+  AudioPlaybackMode,
   CharacterConfig,
   CharacterLookPref,
   CoatPalette,
@@ -47,6 +48,9 @@ import {
   deleteSupabaseFolder,
   deleteSupabaseMidiFile,
   fetchSupabaseLibrary,
+  isSupportedAudioFileName,
+  normalizeTrackStem,
+  uploadAudioCompanionToSupabase,
   uploadMidiToSupabase,
 } from './engine/supabaseMidiLibrary';
 import { isSupabaseConfigured } from './lib/supabase';
@@ -57,6 +61,7 @@ import {
   CURTAIN_HOLD_MS,
   CURTAIN_OPEN_MS,
   POST_CURTAIN_PLAY_DELAY_MS,
+  STANDBY_TITLE_LEAD_MS,
 } from './components/BandStage';
 import {
   PianoRollCanvas,
@@ -227,6 +232,8 @@ export function App() {
 
   const [accentMode, setAccentMode] = useState<ThemeAccentMode>(loadSavedAccent);
   const [soundbank, setSoundbank] = useState<SoundbankStyle>(loadSavedSoundbank);
+  const [hasOriginalAudio, setHasOriginalAudio] = useState<boolean>(false);
+  const [audioPlaybackMode, setAudioPlaybackMode] = useState<AudioPlaybackMode>('original');
   const [lang, setLang] = useState<Language>(loadSavedLanguage);
   const [showWelcome, setShowWelcome] = useState<boolean>(true);
   const showWelcomeRef = useRef<boolean>(showWelcome);
@@ -328,8 +335,9 @@ export function App() {
   const handleStartFromWelcome = useCallback(() => {
     cancelPendingAutoPlay();
     setShowWelcome(false);
-    // Unlock Web Audio cleanly inside the user gesture
+    // Unlock Web Audio & persistent HTMLAudioElement cleanly inside the user gesture
     void engineRef.current?.ensureAudioReady();
+    engineRef.current?.primeBackingAudio();
 
     // Check if there is a recent song (either already loaded, in play history, or last saved)
     const recentId = playHistoryIds[0] || loadSavedLastSongId();
@@ -356,17 +364,18 @@ export function App() {
     setCurtainStandby(false);
     setShowSongsGuide(false);
     void engineRef.current.ensureAudioReady();
+    engineRef.current.primeBackingAudio();
     if (selectedSongId) {
       recordPlayHistory(selectedSongId);
     }
-    // Open curtain immediately on click, then start playback 1s after curtain finishes opening
+    // Fade title out briefly, then open curtain and start playback 1s after curtain finishes opening
     pendingAutoPlayTimerRef.current = window.setTimeout(() => {
       pendingAutoPlayTimerRef.current = null;
       if (!engineRef.current || showWelcomeRef.current) return;
       void engineRef.current.play().then(() => {
-        setIsPlaying(true);
+        setIsPlaying(engineRef.current?.getIsPlaying() ?? false);
       });
-    }, CURTAIN_OPEN_MS + POST_CURTAIN_PLAY_DELAY_MS);
+    }, STANDBY_TITLE_LEAD_MS + CURTAIN_OPEN_MS + POST_CURTAIN_PLAY_DELAY_MS);
   }, [cancelPendingAutoPlay, recordPlayHistory, selectedSongId, song]);
 
   // Automatically purge song IDs that no longer exist in the cloud library (persisted to localStorage)
@@ -418,8 +427,19 @@ export function App() {
     }
   }, [soundbank]);
 
+  const handleChangeAudioPlaybackMode = useCallback(
+    (mode: AudioPlaybackMode) => {
+      if (!engineRef.current?.hasOriginalAudio()) return;
+      engineRef.current.setAudioPlaybackMode(mode);
+      setAudioPlaybackMode(mode);
+      const dict = TRANSLATIONS[langRef.current];
+      showToast(mode === 'original' ? dict.audioModeOriginalHint : dict.audioModeMidiHint);
+    },
+    [showToast]
+  );
+
   const applyParsedSong = useCallback(
-    (parsed: ParsedSong, autoPlay = false) => {
+    (parsed: ParsedSong, autoPlay = false, backingAudioUrl?: string | null) => {
       cancelPendingAutoPlay();
       setSong(parsed);
       setTracks(parsed.tracks);
@@ -432,7 +452,9 @@ export function App() {
       );
       const isMobile = typeof window !== 'undefined' && window.innerWidth <= 980;
       setStageRatio(getAdaptiveStageRatio(nextChars.length, isMobile));
-      engineRef.current?.loadSong(parsed, parsed.tracks);
+      engineRef.current?.loadSong(parsed, parsed.tracks, backingAudioUrl);
+      setHasOriginalAudio(Boolean(backingAudioUrl));
+      setAudioPlaybackMode(backingAudioUrl ? 'original' : 'midi');
       rollRef.current?.clearParticles();
 
       if (autoPlay) {
@@ -446,8 +468,10 @@ export function App() {
       }
 
       if (autoPlay && engineRef.current) {
-        // Pre-unlock Web Audio inside the click gesture, then play 1s after curtains finish opening
+        // Pre-unlock both Web Audio and paired HTMLAudioElement inside the click gesture,
+        // then play 1s after curtains finish opening
         void engineRef.current.ensureAudioReady();
+        engineRef.current.primeBackingAudio();
         const delayMs = willShowCurtain
           ? CURTAIN_HOLD_MS + CURTAIN_OPEN_MS + POST_CURTAIN_PLAY_DELAY_MS
           : 0;
@@ -455,7 +479,7 @@ export function App() {
           pendingAutoPlayTimerRef.current = null;
           if (!engineRef.current || showWelcomeRef.current) return;
           void engineRef.current.play().then(() => {
-            setIsPlaying(true);
+            setIsPlaying(engineRef.current?.getIsPlaying() ?? false);
           });
         }, delayMs);
       }
@@ -474,6 +498,10 @@ export function App() {
 
   const selectLibrarySong = useCallback(
     async (item: LibrarySongItem, autoPlay = false) => {
+      if (autoPlay) {
+        // Unlock audio element synchronously on click before any async MIDI fetch
+        engineRef.current?.primeBackingAudio();
+      }
       setSelectedSongId(item.id);
       if (autoPlay) {
         recordPlayHistory(item.id);
@@ -497,7 +525,7 @@ export function App() {
           duration: cached.duration,
           timeSig: cached.initialTimeSig,
         });
-        applyParsedSong(cached, autoPlay);
+        applyParsedSong(cached, autoPlay, item.audioUrl);
         return;
       }
 
@@ -512,7 +540,7 @@ export function App() {
           duration: parsed.duration,
           timeSig: parsed.initialTimeSig,
         });
-        applyParsedSong(parsed, autoPlay);
+        applyParsedSong(parsed, autoPlay, item.audioUrl);
       } catch (err) {
         updateSongItemMeta(item.id, { status: 'error' });
         setErrorMsg(
@@ -634,17 +662,38 @@ export function App() {
 
   const handleUploadFilesToLibrary = useCallback(
     async (files: FileList | File[], folderPath: string) => {
-      const list = Array.from(files).filter((f) => /\.mid(i)?$/i.test(f.name));
-      if (list.length === 0) {
-        setLibraryError(TRANSLATIONS[langRef.current].selectMidiFilesErr);
+      const allFiles = Array.from(files);
+      const midiFiles = allFiles.filter((f) => /\.mid(i)?$/i.test(f.name));
+      const audioFiles = allFiles.filter((f) => isSupportedAudioFileName(f.name));
+
+      if (midiFiles.length === 0 && audioFiles.length === 0) {
+        setLibraryError(TRANSLATIONS[langRef.current].selectMidiOrAudioFilesErr);
         return;
       }
       setLibraryError(null);
       setIsUploadingToCloud(true);
       try {
+        // 1. Upload companion original audio files (.mp3/.wav/.m4a/.ogg) first
+        const uploadedAudioByStem = new Map<
+          string,
+          { publicUrl: string; storagePath: string; fileName: string }
+        >();
+        for (const af of audioFiles) {
+          const uploaded = await uploadAudioCompanionToSupabase(af, folderPath);
+          uploadedAudioByStem.set(normalizeTrackStem(af.name), uploaded);
+        }
+
+        // 2. Upload MIDI files and pair with any matching audio in this batch
         let lastUploaded: { item: LibrarySongItem; parsed: ParsedSong } | null = null;
-        for (const file of list) {
+        for (const file of midiFiles) {
           const res = await uploadMidiToSupabase(file, folderPath);
+          const matchedAudio = uploadedAudioByStem.get(normalizeTrackStem(file.name));
+          if (matchedAudio) {
+            res.item.audioUrl = matchedAudio.publicUrl;
+            res.item.audioStoragePath = matchedAudio.storagePath;
+            res.item.audioFileName = matchedAudio.fileName;
+            res.item.hasOriginalAudio = true;
+          }
           lastUploaded = res;
           setLibrarySongs((prev) => [res.item, ...prev]);
           if (folderPath) {
@@ -657,9 +706,33 @@ export function App() {
             );
           }
         }
+
+        // 3. Pair uploaded audio files with already-existing MIDI tracks in the same folder
+        if (uploadedAudioByStem.size > 0) {
+          let pairedExistingCount = 0;
+          setLibrarySongs((prev) =>
+            prev.map((existing) => {
+              if ((existing.folderPath || '') !== folderPath) return existing;
+              const matched = uploadedAudioByStem.get(normalizeTrackStem(existing.fileName));
+              if (!matched) return existing;
+              pairedExistingCount++;
+              return {
+                ...existing,
+                audioUrl: matched.publicUrl,
+                audioStoragePath: matched.storagePath,
+                audioFileName: matched.fileName,
+                hasOriginalAudio: true,
+              };
+            })
+          );
+          if (pairedExistingCount > 0 && midiFiles.length === 0) {
+            showToast(TRANSLATIONS[langRef.current].attachedAudioToast);
+          }
+        }
+
         if (lastUploaded && !song) {
           setSelectedSongId(lastUploaded.item.id);
-          applyParsedSong(lastUploaded.parsed);
+          applyParsedSong(lastUploaded.parsed, false, lastUploaded.item.audioUrl);
         }
       } catch (err) {
         setLibraryError(
@@ -669,7 +742,7 @@ export function App() {
         setIsUploadingToCloud(false);
       }
     },
-    [applyParsedSong, song]
+    [applyParsedSong, showToast, song]
   );
 
   const handleDeleteCloudFolder = useCallback(async (folder: MidiFolderItem) => {
@@ -721,6 +794,9 @@ export function App() {
     void scanAndHydrateLibrary(true);
     const eng = engineRef.current;
     eng?.setOnEnded(() => setIsPlaying(false));
+    eng?.setOnDurationChange((nextDuration) => {
+      setSong((prev) => (prev ? { ...prev, duration: Math.max(prev.duration, nextDuration) } : prev));
+    });
     return () => {
       eng?.dispose();
     };
@@ -881,37 +957,54 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [togglePlay]);
 
-  // Handle local .mid file upload or drag-and-drop (with cache reuse!)
-  const handleMidiFile = useCallback(
-    async (file: File) => {
-      if (!file.name.toLowerCase().endsWith('.mid') && !file.name.toLowerCase().endsWith('.midi')) {
+  // Handle local .mid (optionally paired with .mp3/.wav/.m4a) file import or drag-and-drop
+  const handleLocalFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const arr = Array.from(fileList);
+      const midiFile = arr.find((f) => /\.mid(i)?$/i.test(f.name));
+      const audioFile = arr.find((f) => isSupportedAudioFileName(f.name));
+
+      // Allow dropping an MP3 onto an already-loaded song for instant local original-audio preview
+      if (!midiFile && audioFile && song) {
+        const blobUrl = URL.createObjectURL(audioFile);
+        applyParsedSong(song, false, blobUrl);
+        showToast(TRANSLATIONS[langRef.current].attachedAudioToast);
+        return;
+      }
+
+      if (!midiFile) {
         setErrorMsg(TRANSLATIONS[langRef.current].invalidMidiErr);
         return;
       }
-      const cacheKey = `upload:${file.name}:${file.size}:${file.lastModified}`;
+
+      const audioBlobUrl = audioFile ? URL.createObjectURL(audioFile) : undefined;
+      const cacheKey = `upload:${midiFile.name}:${midiFile.size}:${midiFile.lastModified}`;
       const existingCached = getMemoryCachedSong(cacheKey);
-      const itemId = `upload-${file.name}-${file.size}`;
+      const itemId = `upload-${midiFile.name}-${midiFile.size}`;
 
       if (existingCached) {
         setSelectedSongId(itemId);
-        applyParsedSong(existingCached);
+        applyParsedSong(existingCached, false, audioBlobUrl);
         return;
       }
 
-      setLoadingText(TRANSLATIONS[langRef.current].parsingMidi(file.name));
+      setLoadingText(TRANSLATIONS[langRef.current].parsingMidi(midiFile.name));
       try {
-        const buf = await file.arrayBuffer();
-        const parsed = parseMidiBuffer(buf, file.name, itemId);
+        const buf = await midiFile.arrayBuffer();
+        const parsed = parseMidiBuffer(buf, midiFile.name, itemId);
         storeCustomParsedSong(cacheKey, parsed);
 
         const newItem: LibrarySongItem = {
           id: itemId,
-          fileName: file.name,
+          fileName: midiFile.name,
           title: parsed.title,
           url: '',
+          audioUrl: audioBlobUrl,
+          audioFileName: audioFile?.name,
+          hasOriginalAudio: Boolean(audioBlobUrl),
           cacheKey,
-          size: file.size,
-          mtimeMs: file.lastModified,
+          size: midiFile.size,
+          mtimeMs: midiFile.lastModified,
           source: 'uploaded',
           status: 'ready',
           trackCount: parsed.tracks.length,
@@ -925,7 +1018,7 @@ export function App() {
         });
         setSelectedSongId(itemId);
         recordPlayHistory(itemId);
-        applyParsedSong(parsed);
+        applyParsedSong(parsed, false, audioBlobUrl);
       } catch (err) {
         setErrorMsg(
           TRANSLATIONS[langRef.current].parseMidiFail(
@@ -936,7 +1029,7 @@ export function App() {
         setLoadingText('');
       }
     },
-    [applyParsedSong]
+    [applyParsedSong, recordPlayHistory, showToast, song]
   );
 
   // Config callbacks
@@ -1110,8 +1203,9 @@ export function App() {
       onDrop={(e) => {
         e.preventDefault();
         setIsDraggingFile(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) void handleMidiFile(file);
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          void handleLocalFiles(e.dataTransfer.files);
+        }
       }}
     >
       {/* Welcome Poster Overlay (smooth enter/exit transition) */}
@@ -1235,11 +1329,13 @@ export function App() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".mid,.midi"
+            accept=".mid,.midi,.mp3,.m4a,.wav,.ogg,.aac"
+            multiple
             style={{ display: 'none' }}
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleMidiFile(f);
+              if (e.target.files && e.target.files.length > 0) {
+                void handleLocalFiles(e.target.files);
+              }
               e.target.value = '';
             }}
           />
@@ -1437,6 +1533,23 @@ export function App() {
                     <span className="hud-sep hide-md">·</span>
                     <span className="hud-mono hide-md">{t.tracksUnit(tracks.length)}</span>
                   </div>
+
+                  {hasOriginalAudio && (
+                    <button
+                      type="button"
+                      className={`roll-audio-mode-btn ${audioPlaybackMode === 'original' ? 'is-original' : ''}`}
+                      onClick={() =>
+                        handleChangeAudioPlaybackMode(
+                          audioPlaybackMode === 'original' ? 'midi' : 'original'
+                        )
+                      }
+                      title={t.audioModeToggleTitle}
+                    >
+                      {audioPlaybackMode === 'original'
+                        ? t.audioModeOriginalShort
+                        : t.audioModeMidiShort}
+                    </button>
+                  )}
                 </div>
 
                 {/* Horizontal Timeline Zoom Slider (logarithmic 0.08x .. 3.0x) */}
@@ -1507,6 +1620,8 @@ export function App() {
           selectedCharacterId={selectedCharacterId}
           accentMode={accentMode}
           soundbank={soundbank}
+          hasOriginalAudio={hasOriginalAudio}
+          audioPlaybackMode={audioPlaybackMode}
           autoFitRange={autoFitRange}
           playbackRate={playbackRate}
           loop={loop}
@@ -1519,6 +1634,7 @@ export function App() {
           onResetCharacters={handleResetCharacters}
           onChangeAccentMode={setAccentMode}
           onChangeSoundbank={setSoundbank}
+          onChangeAudioPlaybackMode={handleChangeAudioPlaybackMode}
           onToggleAutoFitRange={handleToggleAutoFitRange}
           onChangePlaybackRate={handleChangePlaybackRate}
           onToggleLoop={handleToggleLoop}

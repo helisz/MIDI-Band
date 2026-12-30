@@ -202,6 +202,8 @@ const PINCH_SPRING_BACK_MS = 280;
 export const CURTAIN_HOLD_MS = 3000;
 export const CURTAIN_OPEN_MS = 960;
 export const POST_CURTAIN_PLAY_DELAY_MS = 1000;
+export const STANDBY_TITLE_LEAD_MS = 280;
+const CURTAIN_TITLE_PRE_FADE_MS = 520;
 const OPENING_CAMERA_DURATION_MS = 1480;
 const OPENING_START_ZOOM = 0.78;
 
@@ -399,6 +401,8 @@ const BG_BAR_XS = [310, 425, 540, 655, 770];
 interface StageCurtainsProps {
   phase: 'closed' | 'opening';
   standby?: boolean;
+  titleExiting?: boolean;
+  titleAnimKey?: string;
   tapHint?: string;
   accentPrimary: string;
   accentSecondary: string;
@@ -415,6 +419,8 @@ const StageCurtains: React.FC<StageCurtainsProps> = React.memo(
   ({
     phase,
     standby = false,
+    titleExiting = false,
+    titleAnimKey,
     tapHint,
     accentPrimary,
     accentSecondary: _accentSecondary,
@@ -628,9 +634,12 @@ const StageCurtains: React.FC<StageCurtainsProps> = React.memo(
           </g>
         </svg>
 
-        {/* Left-curtain vertically centered, left-aligned light logo typography (no box) */}
+        {/* Left-curtain vertically centered, left-aligned light logo typography (no box, glides in from right & fades out before curtains open) */}
         {songTitle && (
-          <div className="stage-curtain-title">
+          <div
+            key={titleAnimKey}
+            className={`stage-curtain-title ${titleExiting || phase === 'opening' ? 'is-exiting' : ''}`}
+          >
             <div className="stage-curtain-title-text">
               {formatDisplaySongTitle(songTitle)}
             </div>
@@ -670,6 +679,7 @@ export const BandStage = React.memo(
 
       // Stage Curtain Opening & Cinematic Camera Push-In state
       const [curtainPhase, setCurtainPhase] = useState<'idle' | 'closed' | 'opening'>('idle');
+      const [titleExiting, setTitleExiting] = useState<boolean>(false);
       const prevStandbyRef = useRef<boolean>(curtainStandby);
       const openingZoomRef = useRef<number>(1);
       const openingAnimRef = useRef<{ active: boolean; startMs: number }>({
@@ -932,7 +942,7 @@ export const BandStage = React.memo(
       stageDirtyRef.current = true;
     }, [characters.length, targetViewBox]);
 
-    // Standby closed curtain mode (entered from Welcome with a recent song; opens immediately when released)
+    // Standby closed curtain mode (entered from Welcome with a recent song; title fades out briefly before curtains part)
     useEffect(() => {
       const wasStandby = prevStandbyRef.current;
       prevStandbyRef.current = curtainStandby;
@@ -943,6 +953,7 @@ export const BandStage = React.memo(
         openingAnimRef.current = { active: false, startMs: 0 };
         stageDirtyRef.current = true;
         applyStageViewBox();
+        setTitleExiting(false);
         setCurtainPhase('closed');
         return;
       }
@@ -951,15 +962,22 @@ export const BandStage = React.memo(
         openingZoomRef.current = OPENING_START_ZOOM;
         openingAnimRef.current = {
           active: true,
-          startMs: performance.now() + 40,
+          startMs: performance.now() + STANDBY_TITLE_LEAD_MS + 40,
         };
         stageDirtyRef.current = true;
         applyStageViewBox();
-        setCurtainPhase('opening');
+        setTitleExiting(true);
+        const openTimer = window.setTimeout(() => {
+          setCurtainPhase('opening');
+        }, STANDBY_TITLE_LEAD_MS);
         const doneTimer = window.setTimeout(() => {
           setCurtainPhase('idle');
-        }, CURTAIN_OPEN_MS + 120);
-        return () => window.clearTimeout(doneTimer);
+          setTitleExiting(false);
+        }, STANDBY_TITLE_LEAD_MS + CURTAIN_OPEN_MS + 120);
+        return () => {
+          window.clearTimeout(openTimer);
+          window.clearTimeout(doneTimer);
+        };
       }
     }, [curtainStandby, applyStageViewBox]);
 
@@ -991,20 +1009,27 @@ export const BandStage = React.memo(
       stageDirtyRef.current = true;
       applyStageViewBox();
 
+      setTitleExiting(false);
       setCurtainPhase('closed');
+      let titleFadeTimer = 0;
       let openTimer = 0;
       let doneTimer = 0;
       const raf = window.requestAnimationFrame(() => {
+        titleFadeTimer = window.setTimeout(() => {
+          setTitleExiting(true);
+        }, Math.max(0, CURTAIN_HOLD_MS - CURTAIN_TITLE_PRE_FADE_MS));
         openTimer = window.setTimeout(() => {
           setCurtainPhase('opening');
         }, CURTAIN_HOLD_MS);
         doneTimer = window.setTimeout(() => {
           setCurtainPhase('idle');
+          setTitleExiting(false);
         }, CURTAIN_HOLD_MS + CURTAIN_OPEN_MS + 120);
       });
 
       return () => {
         window.cancelAnimationFrame(raf);
+        window.clearTimeout(titleFadeTimer);
         window.clearTimeout(openTimer);
         window.clearTimeout(doneTimer);
       };
@@ -2082,6 +2107,8 @@ export const BandStage = React.memo(
           <StageCurtains
             phase={curtainPhase}
             standby={curtainStandby}
+            titleExiting={titleExiting}
+            titleAnimKey={`${openingSeq}:${songTitle || ''}`}
             tapHint={curtainTapHint}
             accentPrimary={theme.primary}
             accentSecondary={theme.secondary}

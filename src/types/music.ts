@@ -68,6 +68,8 @@ export type SoundbankStyle =
   | 'music-box'
   | 'chamber';
 
+export type AudioPlaybackMode = 'original' | 'midi';
+
 export interface MidiNoteEvent {
   id: number;
   trackId: string;
@@ -212,6 +214,10 @@ export interface LibrarySongItem {
   folderId?: string | null;
   folderPath?: string; // "" for root, "Classic/Vivaldi" for nested files
   storagePath?: string;
+  audioUrl?: string; // paired companion audio (.mp3/.m4a/.wav/.ogg)
+  audioFileName?: string;
+  audioStoragePath?: string;
+  hasOriginalAudio?: boolean;
   status: 'idle' | 'parsing' | 'ready' | 'error';
   trackCount?: number;
   bpm?: number;

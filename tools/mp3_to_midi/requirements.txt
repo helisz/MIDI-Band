@@ -1,0 +1,10 @@
+# Core AI stem separation + Audio-to-MIDI transcription + Drum analysis
+# Recommended Python: 3.10 or 3.11 (Apple Silicon arm64 & x86_64 prebuilt wheels)
+demucs>=4.0.1
+basic-pitch[onnx]>=0.3.3
+onnxruntime>=1.16.0
+librosa>=0.10.2
+pretty_midi>=0.2.10
+soundfile>=0.12.1
+numpy>=1.24.0,<2.0.0
+scipy>=1.11.0

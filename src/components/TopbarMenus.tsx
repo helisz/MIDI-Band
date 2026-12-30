@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, FolderOpen, Music2, RefreshCw, Upload } from 'lucide-react';
+import { Check, ChevronDown, FolderOpen, Music2, RefreshCw } from 'lucide-react';
 import { LibrarySongItem } from '../types/music';
 import { BAUHAUS_TRACK_COLORS } from '../config/defaults';
 import { Language, TRANSLATIONS } from '../i18n/translations';
@@ -39,7 +39,6 @@ export const SongPickerMenu: React.FC<SongPickerMenuProps> = ({
   isScanning,
   onSelectSong,
   onRescanFolder,
-  onImportClick,
 }) => {
   const t = TRANSLATIONS[lang];
   const [open, setOpen] = useState(false);
@@ -110,17 +109,6 @@ export const SongPickerMenu: React.FC<SongPickerMenuProps> = ({
               >
                 <RefreshCw size={12} className={isScanning ? 'spin-icon' : ''} />
               </button>
-              <button
-                type="button"
-                className="dropdown-mini-btn"
-                onClick={() => {
-                  setOpen(false);
-                  onImportClick();
-                }}
-              >
-                <Upload size={12} />
-                <span>{t.importBtn}</span>
-              </button>
             </div>
           </div>
 
@@ -150,6 +138,9 @@ export const SongPickerMenu: React.FC<SongPickerMenuProps> = ({
                   <div className="option-main">
                     <div className="option-title-row">
                       <span className="option-title">{item.title}</span>
+                      {item.hasOriginalAudio && (
+                        <span className="orig-audio-badge">{t.originalAudioBadge}</span>
+                      )}
                       {item.source === 'uploaded' && (
                         <span className="option-tag">{t.localTag}</span>
                       )}
@@ -212,7 +203,6 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
   onOpenLibraryModal,
   onSelectSong,
   onRescanFolder,
-  onImportClick,
   onClose,
 }) => {
   const { mounted, phase } = usePresence(open, 200);
@@ -222,7 +212,7 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
 
   return (
     <div className={`mobile-menu-panel phase-${phase}`} role="dialog" aria-label={t.songsBtn}>
-      {/* Header Strip: Play History Count + Import Action */}
+      {/* Header Strip: Play History Count */}
       <div className="mobile-panel-head">
         <div className="mobile-panel-title-bar">
           <Music2 size={14} className="trigger-icon" />
@@ -230,18 +220,6 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
             {t.playHistoryTitle} ({songs.length})
           </span>
         </div>
-
-        <button
-          type="button"
-          className="mobile-panel-import-btn"
-          onClick={() => {
-            onClose();
-            onImportClick();
-          }}
-        >
-          <Upload size={14} />
-          <span>{t.importBtn}</span>
-        </button>
       </div>
 
       {/* Scrollable Play History List (newest -> oldest, max 20) */}
@@ -271,6 +249,9 @@ export const MobileTopbarPanel: React.FC<MobileTopbarPanelProps> = ({
               <div className="option-main">
                 <div className="option-title-row">
                   <span className="option-title">{item.title}</span>
+                  {item.hasOriginalAudio && (
+                    <span className="orig-audio-badge">{t.originalAudioBadge}</span>
+                  )}
                   {item.source === 'uploaded' && (
                     <span className="option-tag">{t.localTag}</span>
                   )}

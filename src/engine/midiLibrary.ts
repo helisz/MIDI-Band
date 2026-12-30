@@ -7,6 +7,8 @@ interface ManifestFileRecord {
   fileName: string;
   title: string;
   url: string;
+  audioUrl?: string;
+  audioFileName?: string;
   size: number;
   mtimeMs: number;
 }
@@ -117,6 +119,9 @@ export async function fetchMidiFolderManifest(): Promise<LibrarySongItem[]> {
             fileName: f.fileName,
             title: f.title,
             url: resolveAssetUrl(f.url),
+            audioUrl: f.audioUrl ? resolveAssetUrl(f.audioUrl) : undefined,
+            audioFileName: f.audioFileName,
+            hasOriginalAudio: Boolean(f.audioUrl),
             cacheKey,
             size: f.size,
             mtimeMs: f.mtimeMs,

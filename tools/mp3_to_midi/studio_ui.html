@@ -1,0 +1,1746 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BAUHAUS MP3 STUDIO · 本地批量分轨与云端上传</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Jost:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --paper: #f3efe6;
+      --paper-alt: #eae4d7;
+      --paper-light: #faf7f0;
+      --ink: #171717;
+      --ink-muted: #5e5a52;
+      --accent: #e04328;
+      --cobalt: #1b4fa0;
+      --ochre: #dfa31a;
+      --green: #1e7a4c;
+      --font-display: 'Jost', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif;
+      --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, 'PingFang SC', monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      height: 100%; width: 100%;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+
+    /* === TOP BAR === */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 20px;
+      background: var(--paper-light);
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .emblem {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border: 2px solid var(--ink);
+      background: var(--paper);
+    }
+    .b-sq { width: 10px; height: 10px; background: var(--accent); display: inline-block; }
+    .b-ci { width: 10px; height: 10px; border-radius: 50%; background: var(--cobalt); display: inline-block; }
+    .b-tr {
+      width: 0; height: 0;
+      border-left: 5.5px solid transparent;
+      border-right: 5.5px solid transparent;
+      border-bottom: 10px solid var(--ochre);
+      display: inline-block;
+    }
+
+    .brand-title {
+      font-family: var(--font-display);
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      line-height: 1.05;
+    }
+    .brand-sub {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+      letter-spacing: 0.04em;
+    }
+
+    .status-strip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border: 1.5px solid var(--ink);
+      background: var(--paper);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--ink-muted);
+      display: inline-block;
+    }
+    .pill.ok .dot { background: var(--green); }
+    .pill.warn .dot { background: var(--ochre); }
+    .pill.err .dot { background: var(--accent); }
+
+    /* === BUTTONS === */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 12px;
+      border: 2px solid var(--ink);
+      background: var(--paper-light);
+      color: var(--ink);
+      font-family: var(--font-display);
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      white-space: nowrap;
+      text-decoration: none;
+      transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.12s ease;
+    }
+    .btn:hover:not(:disabled) {
+      transform: translate(-1px, -1px);
+      box-shadow: 2px 2px 0 var(--ink);
+      background: var(--paper-alt);
+    }
+    .btn:active:not(:disabled) { transform: translate(0, 0); box-shadow: none; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn.primary { background: var(--accent); color: #faf7f0; }
+    .btn.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.06); }
+    .btn.cobalt { background: var(--cobalt); color: #faf7f0; }
+    .btn.cobalt:hover:not(:disabled) { background: var(--cobalt); filter: brightness(1.08); }
+    .btn.compact { height: 28px; padding: 0 9px; font-size: 11.5px; border-width: 1.5px; }
+
+    /* === SETUP BANNER === */
+    .setup-banner {
+      display: none;
+      padding: 12px 20px;
+      background: #fff6e0;
+      border-bottom: 2px solid var(--ink);
+      gap: 12px;
+      flex-direction: column;
+    }
+    .setup-banner.visible { display: flex; }
+    .setup-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .setup-log {
+      display: none;
+      max-height: 180px;
+      overflow-y: auto;
+      padding: 10px 12px;
+      background: var(--ink);
+      color: #f3efe6;
+      font-size: 11px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .setup-log.visible { display: block; }
+
+    /* === WORKSPACE 2-COL GRID === */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 340px minmax(0, 1fr);
+      min-height: 0;
+    }
+
+    @media (max-width: 920px) {
+      .workspace { grid-template-columns: 1fr; }
+      .sidebar { border-right: none !important; border-bottom: 2px solid var(--ink); }
+    }
+
+    /* === LEFT SIDEBAR: CLOUD PATH BROWSER === */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      background: var(--paper-light);
+      border-right: 2px solid var(--ink);
+      min-height: 0;
+    }
+
+    .pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 11px 14px;
+      background: var(--paper-alt);
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .pane-title {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+
+    .pane-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .new-folder-bar {
+      display: none;
+      padding: 10px 12px;
+      gap: 6px;
+      background: var(--paper);
+      border-bottom: 1.5px solid var(--ink);
+    }
+    .new-folder-bar.open { display: flex; }
+
+    .text-input {
+      flex: 1;
+      min-width: 0;
+      height: 30px;
+      padding: 0 9px;
+      border: 1.5px solid var(--ink);
+      background: #fff;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink);
+    }
+
+    .cloud-tree {
+      padding: 8px;
+      overflow-y: auto;
+      max-height: 44vh;
+      border-bottom: 1.5px solid rgba(23, 23, 23, 0.22);
+    }
+
+    .folder-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      margin-bottom: 4px;
+      border: 1.5px solid transparent;
+      background: transparent;
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.1s ease, border-color 0.1s ease;
+    }
+    .folder-item:hover {
+      background: var(--paper);
+      border-color: rgba(23, 23, 23, 0.3);
+    }
+    .folder-item.active {
+      background: var(--ink);
+      color: var(--paper-light);
+      border-color: var(--ink);
+      font-weight: 700;
+    }
+    .folder-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .folder-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .folder-counts {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      font-size: 10.5px;
+      opacity: 0.85;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 5px;
+      border: 1px solid var(--ink);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      line-height: 1.3;
+    }
+    .badge.mp3 { background: var(--accent); color: #faf7f0; }
+    .badge.midi { background: var(--paper-alt); color: var(--ink); }
+    .badge.ok { background: var(--green); color: #faf7f0; }
+    .badge.busy { background: var(--cobalt); color: #faf7f0; }
+    .badge.err { background: var(--accent); color: #faf7f0; }
+
+    .folder-preview {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 160px;
+      overflow: hidden;
+    }
+    .preview-head {
+      padding: 8px 14px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-muted);
+      background: var(--paper);
+      border-bottom: 1px solid rgba(23, 23, 23, 0.16);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .preview-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 10px;
+    }
+    .cloud-song-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      margin-bottom: 4px;
+      background: var(--paper);
+      border: 1px solid rgba(23, 23, 23, 0.16);
+      font-size: 11.5px;
+    }
+    .cloud-song-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .cloud-song-del {
+      border: 1.5px solid var(--ink);
+      background: var(--paper-light);
+      color: var(--ink);
+      height: 22px;
+      padding: 0 7px;
+      font-family: var(--font-display);
+      font-size: 10.5px;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.1s ease, color 0.1s ease;
+    }
+    .cloud-song-del:hover {
+      background: var(--accent);
+      color: #faf7f0;
+    }
+    .confirm-modal {
+      width: min(460px, 100%);
+      background: var(--paper-light);
+      border: 2px solid var(--ink);
+      box-shadow: 6px 6px 0 var(--ink);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .confirm-list {
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      background: var(--paper);
+      border: 1.5px solid var(--ink);
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+    .confirm-list li {
+      display: flex;
+      gap: 6px;
+      word-break: break-all;
+    }
+
+    /* === CLEANUP MODAL === */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 120;
+      background: rgba(23, 23, 23, 0.56);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .cleanup-modal {
+      width: min(640px, 100%);
+      max-height: 84vh;
+      background: var(--paper-light);
+      border: 2px solid var(--ink);
+      box-shadow: 6px 6px 0 var(--ink);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .cleanup-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      background: var(--paper-alt);
+      border-bottom: 2px solid var(--ink);
+    }
+    .cleanup-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .cleanup-cat {
+      border: 1.5px solid var(--ink);
+      background: var(--paper);
+      padding: 10px 12px;
+    }
+    .cleanup-cat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 700;
+    }
+    .cleanup-cat-items {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed rgba(23, 23, 23, 0.22);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 120px;
+      overflow-y: auto;
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+    .cleanup-item-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .cleanup-item-path {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .cleanup-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      background: var(--paper-alt);
+      border-top: 2px solid var(--ink);
+    }
+
+    /* === RIGHT MAIN PANE: BATCH QUEUE === */
+    .main-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--paper);
+    }
+
+    .target-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 20px;
+      background: var(--paper-light);
+      border-bottom: 2px solid var(--ink);
+    }
+    .target-path-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .target-path-chip {
+      padding: 3px 10px;
+      background: var(--ink);
+      color: var(--paper-light);
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+
+    .main-body {
+      flex: 1;
+      padding: 18px 20px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      overflow-y: auto;
+    }
+
+    /* Dropzone */
+    .dropzone {
+      position: relative;
+      border: 2px dashed var(--ink);
+      background: var(--paper-light);
+      padding: 26px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      background: #fff9ec;
+      border-color: var(--accent);
+      border-style: solid;
+    }
+    .dropzone-title {
+      font-family: var(--font-display);
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      margin: 0 0 6px;
+    }
+    .dropzone-sub {
+      margin: 0;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    /* Controls strip */
+    .controls-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      background: var(--paper-light);
+      border: 2px solid var(--ink);
+    }
+
+    .control-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      border: 1.5px solid var(--ink);
+    }
+    .seg-btn {
+      padding: 5px 10px;
+      border: none;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .seg-btn + .seg-btn { border-left: 1.5px solid var(--ink); }
+    .seg-btn.active { background: var(--ink); color: var(--paper-light); }
+
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      font-weight: 600;
+      user-select: none;
+    }
+    .checkbox-label input {
+      width: 15px; height: 15px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    /* Job Cards */
+    .job-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .empty-box {
+      padding: 28px 16px;
+      text-align: center;
+      border: 1.5px dashed rgba(23, 23, 23, 0.25);
+      color: var(--ink-muted);
+      font-size: 12px;
+    }
+
+    .job-card {
+      background: var(--paper-light);
+      border: 2px solid var(--ink);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 3px 3px 0 rgba(23, 23, 23, 0.12);
+    }
+
+    .job-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .job-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .job-title {
+      font-family: var(--font-display);
+      font-size: 15px;
+      font-weight: 700;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 360px;
+      cursor: pointer;
+      border-bottom: 1.5px dashed transparent;
+      transition: border-color 0.12s ease, color 0.12s ease;
+    }
+    .job-title:hover {
+      border-bottom-color: var(--accent);
+      color: var(--accent);
+    }
+    .job-rename-form {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .job-rename-input {
+      width: 240px;
+      max-width: 50vw;
+      height: 28px;
+      padding: 0 8px;
+      border: 2px solid var(--ink);
+      background: #fff;
+      font-family: var(--font-display);
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .job-rename-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .job-meta {
+      font-size: 11px;
+      color: var(--ink-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .job-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .progress-bar {
+      width: 100%;
+      height: 7px;
+      background: var(--paper-alt);
+      border: 1px solid var(--ink);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    .progress-fill.done { background: var(--green); }
+    .progress-fill.busy { background: var(--cobalt); }
+
+    .job-err {
+      padding: 6px 10px;
+      background: #fdeae6;
+      border: 1px solid var(--accent);
+      color: #9e220f;
+      font-size: 11.5px;
+    }
+
+    .job-logs {
+      max-height: 160px;
+      overflow-y: auto;
+      padding: 8px 10px;
+      background: var(--ink);
+      color: #e8e3d8;
+      font-size: 10.5px;
+      line-height: 1.48;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 99;
+      padding: 10px 14px;
+      border: 2px solid var(--ink);
+      background: var(--ink);
+      color: var(--paper-light);
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: 4px 4px 0 var(--accent);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- TOP BAR -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="emblem" aria-hidden="true">
+          <span class="b-sq"></span><span class="b-ci"></span><span class="b-tr"></span>
+        </div>
+        <div>
+          <div class="brand-title">BAUHAUS MP3 STUDIO</div>
+          <div class="brand-sub">LOCAL AI 分轨转谱 &amp; 云端批量上传工作台</div>
+        </div>
+      </div>
+
+      <div class="status-strip">
+        <span id="pillSupabase" class="pill"><span class="dot"></span><span>Supabase 检测中...</span></span>
+        <span id="pillAI" class="pill"><span class="dot"></span><span>AI 引擎检测中...</span></span>
+        <button id="btnOpenCleanup" class="btn compact" type="button" title="扫描并清理数据库、Storage 与本地废弃数据">
+          <span>清理废弃数据</span>
+          <span id="cleanupCountBadge" class="badge mp3" style="display:none">0</span>
+        </button>
+        <button id="btnRecheck" class="btn compact" type="button" title="重新检测环境">刷新状态</button>
+        <a class="btn compact" href="http://localhost:5173/" target="_blank" rel="noopener">打开舞台 :5173 →</a>
+      </div>
+    </header>
+
+    <!-- ONE-CLICK SETUP BANNER (shown when ffmpeg or AI venv isn't installed yet) -->
+    <section id="setupBanner" class="setup-banner">
+      <div class="setup-row">
+        <div>
+          <strong>本机 AI 转换环境未就绪：</strong>
+          <span id="setupReason">尚未安装 ffmpeg / Demucs / Basic Pitch（浏览云端目录与直传 MIDI 已可用）。</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="btnRunSetup" class="btn primary compact" type="button">一键安装 AI 环境 (setup.sh)</button>
+        </div>
+      </div>
+      <pre id="setupLog" class="setup-log"></pre>
+    </section>
+
+    <!-- MAIN 2-COLUMN WORKSPACE -->
+    <main class="workspace">
+      <!-- LEFT: CLOUD PATH BROWSER -->
+      <aside class="sidebar">
+        <div class="pane-head">
+          <span class="pane-title">云端路径 · midi-files</span>
+          <div class="pane-actions">
+            <button id="btnToggleNewFolder" class="btn compact" type="button">+ 新建目录</button>
+            <button id="btnRefreshCloud" class="btn compact" type="button">刷新</button>
+          </div>
+        </div>
+
+        <form id="newFolderForm" class="new-folder-bar">
+          <input id="newFolderInput" class="text-input" type="text" placeholder="在当前路径下新建目录名..." maxlength="40" />
+          <button class="btn primary compact" type="submit">创建</button>
+        </form>
+
+        <div id="cloudTree" class="cloud-tree">
+          <div class="empty-box">正在读取 Supabase 云端目录...</div>
+        </div>
+
+        <div class="folder-preview">
+          <div class="preview-head">
+            <span id="previewTitle">当前路径曲目</span>
+            <span id="previewCount">0 首</span>
+          </div>
+          <div id="previewList" class="preview-list">
+            <div class="empty-box">此路径下暂无曲目</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- RIGHT: BATCH CONVERT & UPLOAD -->
+      <section class="main-pane">
+        <div class="target-banner">
+          <div class="target-path-wrap">
+            <span>目标上传路径：</span>
+            <span id="targetPathChip" class="target-path-chip">/ (根目录)</span>
+          </div>
+          <div style="font-size:11px;color:var(--ink-muted);">
+            提示：转换后自动生成配对 <code>.mp3 + .mid</code>，网页端默认播放原声 MP3
+          </div>
+        </div>
+
+        <div class="main-body">
+          <!-- MULTI-FILE DROPZONE -->
+          <div id="dropzone" class="dropzone" tabindex="0" role="button">
+            <h2 class="dropzone-title">拖入多个 MP3 / WAV / M4A 文件，或点击批量选择</h2>
+            <p class="dropzone-sub">
+              支持批量拖入音频文件进行 AI 分轨转谱（也支持直接拖入已有的 .mid 文件批量上传到左侧选中目录）
+            </p>
+            <input id="fileInput" type="file" multiple accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.mid,.midi" style="display:none" />
+          </div>
+
+          <!-- BATCH CONTROLS -->
+          <div class="controls-bar">
+            <div class="control-group">
+              <div class="seg-group" role="group" aria-label="分轨模式">
+                <button id="btnStems12" type="button" class="seg-btn active">12 轨大乐队 (推荐)</button>
+                <button id="btnStems6" type="button" class="seg-btn">6 轨标准</button>
+                <button id="btnStems4" type="button" class="seg-btn">4 轨快速</button>
+              </div>
+              <span style="font-size:11px;color:var(--ink-muted);">转换完成后自动上传至左侧选中路径</span>
+            </div>
+
+            <div class="control-group">
+              <button id="btnStartAll" class="btn primary" type="button">开始批量转换并上传</button>
+              <button id="btnClearDone" class="btn" type="button">清理已完成</button>
+            </div>
+          </div>
+
+          <!-- JOB QUEUE -->
+          <div id="jobList" class="job-list">
+            <div class="empty-box">队列为空 · 把 MP3 拖到上方区域即可开始批量处理</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="cleanupBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="清理废弃数据">
+    <div class="cleanup-modal" onclick="event.stopPropagation()">
+      <div class="cleanup-head">
+        <span class="pane-title">清理废弃元数据与孤儿文件</span>
+        <div style="display:flex;gap:6px;">
+          <button id="btnRescanCleanup" class="btn compact" type="button">重新扫描</button>
+          <button id="btnCloseCleanup" class="btn compact" type="button">×</button>
+        </div>
+      </div>
+      <div id="cleanupBody" class="cleanup-body">
+        <div class="empty-box">正在扫描 Supabase 数据库、Storage 与本地缓存...</div>
+      </div>
+      <div class="cleanup-foot">
+        <span id="cleanupSummary" style="font-size:11.5px;color:var(--ink-muted);">等待扫描...</span>
+        <div style="display:flex;gap:8px;">
+          <button id="btnCancelCleanup" class="btn compact" type="button">取消</button>
+          <button id="btnRunCleanup" class="btn primary compact" type="button" disabled>一键清理选中项</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- DELETE CLOUD SONG CONFIRM MODAL -->
+  <div id="deleteConfirmBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="确认删除云端曲目">
+    <div class="confirm-modal" onclick="event.stopPropagation()">
+      <div class="cleanup-head">
+        <span class="pane-title">确认彻底删除曲目</span>
+        <button id="btnCloseDeleteConfirm" class="btn compact" type="button">×</button>
+      </div>
+      <div class="cleanup-body">
+        <div>
+          确定要永久删除 <strong id="delConfirmTitle"></strong> 吗？以下关联资料将被一并删除且无法恢复：
+        </div>
+        <ul id="delConfirmList" class="confirm-list"></ul>
+      </div>
+      <div class="cleanup-foot">
+        <span style="font-size:11px;color:var(--accent);font-weight:700;">此操作不可撤销</span>
+        <div style="display:flex;gap:8px;">
+          <button id="btnCancelDeleteConfirm" class="btn compact" type="button">取消</button>
+          <button id="btnConfirmDeleteSong" class="btn primary compact" type="button">确认彻底删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const state = {
+      env: null,
+      cloud: { folders: [], songs: [], rootDirectCount: 0, totalSongs: 0, totalPaired: 0 },
+      selectedFolder: '',
+      stems: 12,
+      autoUpload: true,
+      jobs: [],
+      expandedLogs: new Set(),
+      editingJobId: null,
+      uploadingLocalCount: 0,
+      lastDoneIds: new Set(),
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    }
+
+    function fmtSize(bytes) {
+      if (!bytes) return '0 B';
+      if (bytes >= 1e6) return (bytes / 1e6).toFixed(2) + ' MB';
+      return (bytes / 1e3).toFixed(1) + ' KB';
+    }
+
+    function fmtDur(sec) {
+      if (!sec) return '--:--';
+      const s = Math.round(sec);
+      return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // --- STATUS & SETUP ---
+    async function loadStatus(force = false) {
+      try {
+        const res = await fetch(`/api/status${force ? '?force=1' : ''}`);
+        const data = await res.json();
+        state.env = data.env;
+        renderEnv(data.env, data.setup);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function renderEnv(env, setup) {
+      const pSb = $('pillSupabase');
+      if (env.supabaseConfigured) {
+        pSb.className = 'pill ok';
+        pSb.innerHTML = `<span class="dot"></span><span>Supabase 已连接</span>`;
+      } else {
+        pSb.className = 'pill err';
+        pSb.innerHTML = `<span class="dot"></span><span>Supabase 未配置 (.env.local)</span>`;
+      }
+
+      const pAi = $('pillAI');
+      if (env.aiReady) {
+        pAi.className = 'pill ok';
+        pAi.innerHTML = `<span class="dot"></span><span>AI 引擎就绪 (${escapeHtml(env.device.toUpperCase())})</span>`;
+      } else {
+        pAi.className = 'pill warn';
+        pAi.innerHTML = `<span class="dot"></span><span>AI 引擎未安装</span>`;
+      }
+
+      const banner = $('setupBanner');
+      const showBanner = !env.aiReady || (setup && setup.running);
+      banner.classList.toggle('visible', Boolean(showBanner));
+      if (!env.aiReady) {
+        const missing = [];
+        if (!env.ffmpegFound) missing.push('ffmpeg');
+        if (!env.aiPackagesReady) missing.push('Demucs + Basic Pitch (.venv)');
+        $('setupReason').textContent = `缺少：${missing.join('、')}。点击右侧按钮可自动安装（无需手动敲命令）。`;
+      } else if (setup && setup.running) {
+        $('setupReason').textContent = '正在后台安装环境...';
+      }
+
+      const btnSetup = $('btnRunSetup');
+      btnSetup.disabled = Boolean(setup && setup.running);
+      btnSetup.textContent = setup && setup.running ? '正在安装中...' : '一键安装 AI 环境 (setup.sh)';
+
+      const logEl = $('setupLog');
+      if (setup && setup.logs && setup.logs.length > 0) {
+        logEl.classList.add('visible');
+        logEl.textContent = setup.logs.join('\n');
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+    }
+
+    // --- CLOUD TREE ---
+    async function loadCloudTree() {
+      const treeEl = $('cloudTree');
+      try {
+        const res = await fetch('/api/cloud/tree');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '读取失败');
+        state.cloud = data;
+        const pSb = $('pillSupabase');
+        pSb.className = 'pill ok';
+        pSb.innerHTML = `<span class="dot"></span><span>Supabase 已连接</span>`;
+        renderCloudTree();
+        renderCloudPreview();
+      } catch (err) {
+        const pSb = $('pillSupabase');
+        pSb.className = 'pill err';
+        pSb.innerHTML = `<span class="dot"></span><span>Supabase 连接异常</span>`;
+        treeEl.innerHTML = `<div class="empty-box" style="color:var(--accent)">读取云端目录失败：${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function selectFolder(path) {
+      state.selectedFolder = path;
+      $('targetPathChip').textContent = path ? `/${path}` : '/ (根目录)';
+      renderCloudTree();
+      renderCloudPreview();
+    }
+
+    function renderCloudTree() {
+      const treeEl = $('cloudTree');
+      const c = state.cloud;
+      const rows = [];
+
+      // Root entry
+      const rootActive = state.selectedFolder === '' ? 'active' : '';
+      rows.push(`
+        <button type="button" class="folder-item ${rootActive}" data-path="">
+          <span class="folder-left">
+            <span>📁</span>
+            <span class="folder-name">/ (根目录)</span>
+          </span>
+          <span class="folder-counts">
+            <span>${c.totalSongs || 0}</span>
+            ${c.totalPaired ? `<span class="badge mp3">${c.totalPaired} MP3</span>` : ''}
+          </span>
+        </button>
+      `);
+
+      for (const f of c.folders || []) {
+        const isActive = state.selectedFolder === f.path ? 'active' : '';
+        const indent = 12 + f.depth * 16;
+        rows.push(`
+          <button type="button" class="folder-item ${isActive}" data-path="${escapeHtml(f.path)}" style="padding-left:${indent}px">
+            <span class="folder-left">
+              <span>📂</span>
+              <span class="folder-name">${escapeHtml(f.name)}</span>
+            </span>
+            <span class="folder-counts">
+              <span>${f.totalCount}</span>
+              ${f.pairedCount ? `<span class="badge mp3">${f.pairedCount}</span>` : ''}
+            </span>
+          </button>
+        `);
+      }
+
+      treeEl.innerHTML = rows.join('');
+      treeEl.querySelectorAll('.folder-item').forEach((btn) => {
+        btn.addEventListener('click', () => selectFolder(btn.dataset.path || ''));
+      });
+    }
+
+    function renderCloudPreview() {
+      const songs = (state.cloud.songs || []).filter((s) => s.folderPath === state.selectedFolder);
+      $('previewTitle').textContent = state.selectedFolder ? `/${state.selectedFolder} 内曲目` : '根目录直属曲目';
+      $('previewCount').textContent = `${songs.length} 首`;
+
+      const listEl = $('previewList');
+      if (songs.length === 0) {
+        listEl.innerHTML = '<div class="empty-box">该路径下暂无直属曲目（可直接上传到这里）</div>';
+        return;
+      }
+
+      listEl.innerHTML = songs
+        .map(
+          (s) => `
+          <div class="cloud-song-row">
+            <span class="cloud-song-title" title="${escapeHtml(s.fullPath)}">${escapeHtml(s.title)}</span>
+            <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;">
+              ${
+                s.hasOriginalAudio
+                  ? '<span class="badge mp3" title="播放原声 MP3，并由转换后的 MIDI 驱动猫狗演奏">原声 MP3</span>'
+                  : '<span class="badge midi">纯 MIDI</span>'
+              }
+              <button
+                type="button"
+                class="cloud-song-del"
+                data-del-midi="${escapeHtml(s.fullPath)}"
+                data-del-audio="${escapeHtml(s.audioName ? (s.folderPath ? `${s.folderPath}/${s.audioName}` : s.audioName) : '')}"
+                data-del-title="${escapeHtml(s.title)}"
+                title="删除云端曲目及所有关联资料"
+              >删除</button>
+            </span>
+          </div>
+        `
+        )
+        .join('');
+
+      listEl.querySelectorAll('.cloud-song-del').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          openDeleteConfirmModal({
+            title: btn.dataset.delTitle || '',
+            midiPath: btn.dataset.delMidi || '',
+            audioPath: btn.dataset.delAudio || '',
+          });
+        });
+      });
+    }
+
+    // --- DELETE CLOUD SONG CONFIRMATION MODAL ---
+    let pendingDeleteSong = null;
+
+    function openDeleteConfirmModal(target) {
+      pendingDeleteSong = target;
+      $('delConfirmTitle').textContent = `「${target.title}」`;
+      const items = [
+        `<li><span>•</span><span><strong>云端 MIDI 乐谱：</strong>${escapeHtml(target.midiPath)}</span></li>`,
+      ];
+      if (target.audioPath) {
+        items.push(
+          `<li><span>•</span><span><strong>云端配对原声：</strong>${escapeHtml(target.audioPath)}</span></li>`
+        );
+      }
+      items.push(
+        `<li><span>•</span><span><strong>Supabase 数据库元数据：</strong>midi_files 表对应记录</span></li>`,
+        `<li><span>•</span><span><strong>本地缓存文件：</strong>output/ 与 staging/ 中同名残留文件</span></li>`
+      );
+      $('delConfirmList').innerHTML = items.join('');
+      $('btnConfirmDeleteSong').disabled = false;
+      $('btnConfirmDeleteSong').textContent = '确认彻底删除';
+      $('deleteConfirmBackdrop').classList.add('open');
+    }
+
+    function closeDeleteConfirmModal() {
+      pendingDeleteSong = null;
+      $('deleteConfirmBackdrop').classList.remove('open');
+    }
+
+    // --- CLEANUP CENTER ---
+    let lastCleanupScan = null;
+
+    function updateCleanupBadge(count) {
+      const badge = $('cleanupCountBadge');
+      if (!badge) return;
+      if (count > 0) {
+        badge.textContent = String(count);
+        badge.style.display = 'inline-flex';
+      } else {
+        badge.style.display = 'none';
+      }
+    }
+
+    async function scanCleanupQuiet() {
+      try {
+        const res = await fetch('/api/cleanup/scan');
+        if (!res.ok) return;
+        const data = await res.json();
+        lastCleanupScan = data;
+        updateCleanupBadge(data.totalCount || 0);
+      } catch {
+        // ignore
+      }
+    }
+
+    function renderCleanupModal(data) {
+      const body = $('cleanupBody');
+      const runBtn = $('btnRunCleanup');
+      const sumEl = $('cleanupSummary');
+      if (!data) {
+        body.innerHTML = '<div class="empty-box">扫描失败，请点击重新扫描</div>';
+        runBtn.disabled = true;
+        return;
+      }
+
+      updateCleanupBadge(data.totalCount || 0);
+
+      const cats = [
+        {
+          key: 'orphanDbFiles',
+          title: '云端数据库废弃曲目记录 (midi_files)',
+          desc: 'Storage 中对应 .mid 已被删除，或数据库中存在重复的无效记录',
+          items: (data.orphanDbFiles || []).map((r) => ({
+            label: r.storagePath || r.title,
+            right: r.reason || '',
+          })),
+        },
+        {
+          key: 'orphanDbFolders',
+          title: '云端数据库废弃目录记录 (midi_folders)',
+          desc: 'Storage 中已不存在对应目录的残留数据库记录',
+          items: (data.orphanDbFolders || []).map((r) => ({
+            label: `/${r.name}`,
+            right: r.reason || '',
+          })),
+        },
+        {
+          key: 'orphanCloudAudios',
+          title: '云端 Storage 孤儿音频 (.mp3 / .wav 等)',
+          desc: '对应 .mid 已被删除，但原声音频仍占着 Supabase 存储空间',
+          items: (data.orphanCloudAudios || []).map((r) => ({
+            label: r.fullPath,
+            right: fmtSize(r.size),
+          })),
+        },
+        {
+          key: 'localOrphans',
+          title: '本地废弃转换产物与缓存 (output / staging)',
+          desc: '队列中已删除或不再需要的本地转换 .mid、原声副本及临时目录',
+          items: (data.localOrphans || []).map((r) => ({
+            label: r.display,
+            right: fmtSize(r.size),
+          })),
+        },
+      ];
+
+      if ((data.totalCount || 0) === 0) {
+        body.innerHTML = '<div class="empty-box" style="color:var(--green);font-weight:700;">非常干净！未发现任何废弃元数据、孤儿音频或本地残留文件。</div>';
+        sumEl.textContent = '0 项待清理';
+        runBtn.disabled = true;
+        return;
+      }
+
+      body.innerHTML = cats
+        .map((c) => {
+          const count = c.items.length;
+          return `
+            <div class="cleanup-cat">
+              <div class="cleanup-cat-head">
+                <label class="checkbox-label">
+                  <input type="checkbox" class="cleanup-chk" value="${c.key}" ${count > 0 ? 'checked' : 'disabled'} />
+                  <span>${escapeHtml(c.title)}</span>
+                </label>
+                <span class="badge ${count > 0 ? 'mp3' : 'midi'}">${count} 项</span>
+              </div>
+              <div style="font-size:11px;color:var(--ink-muted);margin-top:4px;">${escapeHtml(c.desc)}</div>
+              ${
+                count > 0
+                  ? `<div class="cleanup-cat-items">${c.items
+                      .map(
+                        (it) => `
+                        <div class="cleanup-item-row">
+                          <span class="cleanup-item-path" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</span>
+                          <span style="flex-shrink:0;">${escapeHtml(it.right)}</span>
+                        </div>
+                      `
+                      )
+                      .join('')}</div>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('');
+
+      sumEl.textContent = `共发现 ${data.totalCount} 项废弃数据 · 可释放 ${fmtSize(data.totalBytes)}`;
+      runBtn.disabled = false;
+    }
+
+    async function openCleanupModal() {
+      $('cleanupBackdrop').classList.add('open');
+      $('cleanupBody').innerHTML = '<div class="empty-box">正在扫描 Supabase 数据库、Storage 与本地缓存...</div>';
+      $('btnRunCleanup').disabled = true;
+      try {
+        const res = await fetch('/api/cleanup/scan');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '扫描失败');
+        lastCleanupScan = data;
+        renderCleanupModal(data);
+      } catch (err) {
+        $('cleanupBody').innerHTML = `<div class="empty-box" style="color:var(--accent)">扫描失败：${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    function closeCleanupModal() {
+      $('cleanupBackdrop').classList.remove('open');
+    }
+
+    // --- STAGE FILES ---
+    async function stageFiles(fileList) {
+      const files = Array.from(fileList || []);
+      if (files.length === 0) return;
+      state.uploadingLocalCount += files.length;
+      showToast(`正在载入 ${files.length} 个文件到处理队列...`);
+
+      let added = 0;
+      for (const f of files) {
+        try {
+          const url = `/api/files/stage?name=${encodeURIComponent(f.name)}&folder=${encodeURIComponent(state.selectedFolder)}`;
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: f,
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || '添加失败');
+          added++;
+        } catch (err) {
+          showToast(`${f.name}: ${err.message}`);
+        } finally {
+          state.uploadingLocalCount--;
+        }
+      }
+
+      if (added > 0) {
+        showToast(`已添加 ${added} 个文件到队列`);
+        await pollJobs();
+      }
+    }
+
+    // --- POLL JOBS ---
+    async function pollJobs() {
+      try {
+        const res = await fetch('/api/jobs');
+        const data = await res.json();
+        state.jobs = data.jobs || [];
+
+        // Auto-refresh cloud tree when a job newly transitions to "done"
+        let newlyUploaded = false;
+        for (const j of state.jobs) {
+          if (j.status === 'done' && !state.lastDoneIds.has(j.id)) {
+            state.lastDoneIds.add(j.id);
+            newlyUploaded = true;
+          }
+        }
+        if (newlyUploaded) {
+          void loadCloudTree();
+        }
+        if (!state.editingJobId) {
+          renderJobs();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }
+
+    function statusBadge(j) {
+      if (j.status === 'done') return '<span class="badge ok">已上传</span>';
+      if (j.status === 'converting') return '<span class="badge busy">AI 转换中</span>';
+      if (j.status === 'uploading') return '<span class="badge busy">上传中</span>';
+      if (j.status === 'converted') return '<span class="badge midi">待上传</span>';
+      if (j.status === 'error') return '<span class="badge err">失败</span>';
+      return '<span class="badge midi">等待中</span>';
+    }
+
+    async function submitRename(jobId, nextTitle) {
+      const trimmed = (nextTitle || '').trim();
+      state.editingJobId = null;
+      if (!trimmed) {
+        renderJobs();
+        return;
+      }
+      try {
+        const res = await fetch(`/api/jobs/${jobId}/rename`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: trimmed }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '改名失败');
+        state.jobs = data.jobs || state.jobs;
+        showToast(`已改名为：${data.job.title}`);
+      } catch (err) {
+        showToast(err.message);
+      }
+      renderJobs();
+    }
+
+    function renderJobs() {
+      const listEl = $('jobList');
+
+      if (state.jobs.length === 0) {
+        listEl.innerHTML = '<div class="empty-box">队列为空 · 把 MP3 拖到上方区域即可开始批量处理</div>';
+        return;
+      }
+
+      listEl.innerHTML = state.jobs
+        .map((j) => {
+          const fillCls = j.status === 'done' ? 'done' : j.status === 'converting' || j.status === 'uploading' ? 'busy' : '';
+          const logOpen = state.expandedLogs.has(j.id);
+          const busy = j.status === 'converting' || j.status === 'uploading';
+          const canRename = j.status !== 'uploading';
+          const isEditing = state.editingJobId === j.id;
+          const metaParts = [
+            j.fileName,
+            fmtSize(j.size),
+            j.bpm ? `${Math.round(j.bpm)} BPM` : null,
+            j.duration ? fmtDur(j.duration) : null,
+            j.trackCount ? `${j.trackCount} 轨` : null,
+            j.noteCount ? `${j.noteCount} 音符` : null,
+            j.uploadedFolder !== null && j.uploadedFolder !== undefined
+              ? `云端: /${j.uploadedFolder || ''}`
+              : `目标: /${j.targetFolder || state.selectedFolder || ''}`,
+          ].filter(Boolean);
+
+          return `
+            <div class="job-card" data-id="${j.id}">
+              <div class="job-top">
+                <div class="job-title-wrap">
+                  <span class="badge ${j.kind === 'audio' ? 'mp3' : 'midi'}">${j.kind === 'audio' ? 'MP3' : 'MIDI'}</span>
+                  ${
+                    isEditing
+                      ? `
+                        <form class="job-rename-form" data-rename-id="${j.id}">
+                          <input class="job-rename-input" type="text" value="${escapeHtml(j.title)}" maxlength="80" aria-label="修改曲目名称" />
+                          <button class="btn primary compact" type="submit">保存</button>
+                          <button class="btn compact" type="button" data-act="cancel-rename" data-id="${j.id}">取消</button>
+                        </form>
+                      `
+                      : `
+                        <span class="job-title" data-act="${canRename ? 'rename' : ''}" data-id="${j.id}" title="${canRename ? '点击修改名称（转换中也可改名）' : escapeHtml(j.fileName)}">${escapeHtml(j.title)}</span>
+                      `
+                  }
+                  ${statusBadge(j)}
+                </div>
+                <div class="job-actions">
+                  ${
+                    canRename && !isEditing
+                      ? `<button class="btn compact" data-act="rename" data-id="${j.id}" type="button">改名</button>`
+                      : ''
+                  }
+                  ${
+                    !busy && (j.status === 'queued' || j.status === 'error' || (j.kind === 'midi' && j.status === 'converted'))
+                      ? `<button class="btn primary compact" data-act="convert" data-id="${j.id}" type="button">开始</button>`
+                      : ''
+                  }
+                  <button class="btn compact" data-act="log" data-id="${j.id}" type="button">${logOpen ? '收起日志' : '日志'}</button>
+                  <button class="btn compact" data-act="remove" data-id="${j.id}" type="button" ${busy ? 'disabled' : ''}>×</button>
+                </div>
+              </div>
+
+              <div class="job-meta">
+                <span>${escapeHtml(j.stage)}</span>
+                <span>·</span>
+                <span>${escapeHtml(metaParts.join(' · '))}</span>
+              </div>
+
+              <div class="progress-bar">
+                <div class="progress-fill ${fillCls}" style="width:${Math.max(0, Math.min(100, j.progress))}%"></div>
+              </div>
+
+              ${j.error ? `<div class="job-err">${escapeHtml(j.error)}</div>` : ''}
+              ${
+                logOpen
+                  ? `<pre class="job-logs">${escapeHtml((j.logs || []).join('\n') || '暂无日志')}</pre>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('');
+
+      listEl.querySelectorAll('[data-act]').forEach((el) => {
+        const act = el.dataset.act;
+        if (!act) return;
+        el.addEventListener('click', async () => {
+          const id = el.dataset.id;
+          if (act === 'rename') {
+            state.editingJobId = id;
+            renderJobs();
+            const inp = listEl.querySelector(`.job-rename-form[data-rename-id="${id}"] .job-rename-input`);
+            if (inp) {
+              inp.focus();
+              inp.select();
+            }
+          } else if (act === 'cancel-rename') {
+            state.editingJobId = null;
+            renderJobs();
+          } else if (act === 'log') {
+            if (state.expandedLogs.has(id)) state.expandedLogs.delete(id);
+            else state.expandedLogs.add(id);
+            renderJobs();
+          } else if (act === 'remove') {
+            await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
+            await pollJobs();
+          } else if (act === 'convert') {
+            await startBatch([id]);
+          } else if (act === 'upload') {
+            await uploadBatch([id]);
+          }
+        });
+      });
+
+      listEl.querySelectorAll('.job-rename-form').forEach((form) => {
+        const id = form.dataset.renameId;
+        const inp = form.querySelector('.job-rename-input');
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          void submitRename(id, inp ? inp.value : '');
+        });
+        if (inp) {
+          inp.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+              state.editingJobId = null;
+              renderJobs();
+            }
+          });
+        }
+      });
+    }
+
+    async function startBatch(jobIds = null) {
+      const res = await fetch('/api/jobs/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobIds,
+          stems: state.stems,
+          targetFolder: state.selectedFolder,
+          autoUpload: state.autoUpload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '启动失败');
+        return;
+      }
+      showToast(data.started > 0 ? `已加入处理队列：${data.started} 项` : '没有可处理的任务');
+      await pollJobs();
+    }
+
+    async function uploadBatch(jobIds = null) {
+      const res = await fetch('/api/jobs/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobIds,
+          targetFolder: state.selectedFolder,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '上传失败');
+        return;
+      }
+      showToast(
+        data.started > 0
+          ? `正在上传 ${data.started} 项至 /${state.selectedFolder || '根目录'}`
+          : '没有已完成转换的可上传项目'
+      );
+      await pollJobs();
+    }
+
+    // --- EVENT WIRING ---
+    $('btnRefreshCloud').addEventListener('click', () => {
+      showToast('正在刷新云端目录...');
+      void loadCloudTree();
+    });
+
+    $('btnRecheck').addEventListener('click', () => {
+      showToast('正在检测环境...');
+      void loadStatus(true);
+    });
+
+    $('btnOpenCleanup').addEventListener('click', () => void openCleanupModal());
+    $('btnCloseCleanup').addEventListener('click', closeCleanupModal);
+    $('btnCancelCleanup').addEventListener('click', closeCleanupModal);
+    $('cleanupBackdrop').addEventListener('click', closeCleanupModal);
+    $('btnRescanCleanup').addEventListener('click', () => void openCleanupModal());
+    $('btnRunCleanup').addEventListener('click', async () => {
+      const checked = Array.from(document.querySelectorAll('.cleanup-chk:checked')).map((el) => el.value);
+      if (checked.length === 0) {
+        showToast('请至少勾选一项要清理的分类');
+        return;
+      }
+      const runBtn = $('btnRunCleanup');
+      runBtn.disabled = true;
+      runBtn.textContent = '清理中...';
+      try {
+        const res = await fetch('/api/cleanup/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ categories: checked }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '清理失败');
+        const totalCleaned =
+          (data.removedDbFiles || 0) +
+          (data.removedDbFolders || 0) +
+          (data.removedCloudAudios || 0) +
+          (data.removedLocal || 0);
+        showToast(`清理完成：已清除 ${totalCleaned} 项（释放 ${fmtSize(data.reclaimedBytes || 0)}）`);
+        await loadCloudTree();
+        await openCleanupModal();
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        runBtn.textContent = '一键清理选中项';
+      }
+    });
+
+    $('btnToggleNewFolder').addEventListener('click', () => {
+      const form = $('newFolderForm');
+      form.classList.toggle('open');
+      if (form.classList.contains('open')) $('newFolderInput').focus();
+    });
+
+    $('newFolderForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = $('newFolderInput').value.trim();
+      if (!name) return;
+      try {
+        const res = await fetch('/api/cloud/folders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, parentPath: state.selectedFolder }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '创建失败');
+        $('newFolderInput').value = '';
+        $('newFolderForm').classList.remove('open');
+        showToast(`已创建云端目录 /${data.path}`);
+        await loadCloudTree();
+        selectFolder(data.path);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $('btnRunSetup').addEventListener('click', async () => {
+      const res = await fetch('/api/setup/run', { method: 'POST' });
+      const data = await res.json();
+      if (data.started) {
+        showToast('已开始后台安装 AI 环境，下方可看实时日志');
+      }
+      await loadStatus(true);
+    });
+
+    function setStemsMode(n) {
+      state.stems = n;
+      $('btnStems12').classList.toggle('active', n === 12);
+      $('btnStems6').classList.toggle('active', n === 6);
+      $('btnStems4').classList.toggle('active', n === 4);
+    }
+    $('btnStems12').addEventListener('click', () => setStemsMode(12));
+    $('btnStems6').addEventListener('click', () => setStemsMode(6));
+    $('btnStems4').addEventListener('click', () => setStemsMode(4));
+
+    $('btnCloseDeleteConfirm').addEventListener('click', closeDeleteConfirmModal);
+    $('btnCancelDeleteConfirm').addEventListener('click', closeDeleteConfirmModal);
+    $('deleteConfirmBackdrop').addEventListener('click', closeDeleteConfirmModal);
+    $('btnConfirmDeleteSong').addEventListener('click', async () => {
+      if (!pendingDeleteSong) return;
+      const target = pendingDeleteSong;
+      const btn = $('btnConfirmDeleteSong');
+      btn.disabled = true;
+      btn.textContent = '删除中...';
+      try {
+        const res = await fetch('/api/cloud/songs/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullPath: target.midiPath,
+            audioFullPath: target.audioPath || null,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '删除失败');
+        closeDeleteConfirmModal();
+        showToast(`已彻底删除「${target.title}」及所有关联资料`);
+        await loadCloudTree();
+        void scanCleanupQuiet();
+      } catch (err) {
+        showToast(err.message);
+        btn.disabled = false;
+        btn.textContent = '确认彻底删除';
+      }
+    });
+
+    $('btnStartAll').addEventListener('click', () => void startBatch(null));
+    $('btnClearDone').addEventListener('click', async () => {
+      await fetch('/api/jobs/clear', { method: 'POST' });
+      await pollJobs();
+      showToast('已清理完成/失败任务');
+    });
+
+    // Dropzone & File Picker
+    const dz = $('dropzone');
+    const fi = $('fileInput');
+    dz.addEventListener('click', () => fi.click());
+    fi.addEventListener('change', () => {
+      if (fi.files && fi.files.length > 0) void stageFiles(fi.files);
+      fi.value = '';
+    });
+    dz.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dz.classList.add('dragover');
+    });
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+        void stageFiles(e.dataTransfer.files);
+      }
+    });
+
+    // Initial load + lightweight live polling
+    void loadStatus(true);
+    void loadCloudTree();
+    void pollJobs();
+    void scanCleanupQuiet();
+
+    setInterval(() => {
+      void pollJobs();
+    }, 1500);
+
+    setInterval(() => {
+      if (!state.env || !state.env.aiReady) {
+        void loadStatus(false);
+      }
+    }, 3000);
+  </script>
+</body>
+</html>

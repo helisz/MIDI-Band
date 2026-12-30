@@ -24,6 +24,76 @@ import { PixelMidiIcon } from './PixelMidiIcon';
 type LibraryViewMode = 'list' | 'carousel';
 
 const VIEW_MODE_KEY = 'bauhaus-midi-library-view-v1';
+const MARQUEE_GAP_PX = 36;
+const MARQUEE_SPEED_PX_PER_SEC = 34;
+
+/**
+ * Displays a filename in normal body text. If the text exceeds its container width,
+ * scrolls smoothly leftward at a constant linear speed (seamless loop).
+ */
+const MarqueeTitle: React.FC<{ text: string; className?: string }> = React.memo(
+  ({ text, className = '' }) => {
+    const wrapRef = useRef<HTMLDivElement | null>(null);
+    const measureRef = useRef<HTMLSpanElement | null>(null);
+    const [overflowPx, setOverflowPx] = useState<number>(0);
+
+    useEffect(() => {
+      const wrap = wrapRef.current;
+      const measure = measureRef.current;
+      if (!wrap || !measure) return;
+
+      const check = () => {
+        const textW = Math.ceil(measure.getBoundingClientRect().width);
+        const wrapW = Math.floor(wrap.clientWidth);
+        if (wrapW > 0 && textW > wrapW + 2) {
+          setOverflowPx(textW + MARQUEE_GAP_PX);
+        } else {
+          setOverflowPx(0);
+        }
+      };
+
+      check();
+      const ro = new ResizeObserver(check);
+      ro.observe(wrap);
+      return () => ro.disconnect();
+    }, [text]);
+
+    const isScrolling = overflowPx > 0;
+    const durationSec = isScrolling
+      ? Math.max(4, overflowPx / MARQUEE_SPEED_PX_PER_SEC)
+      : 0;
+
+    return (
+      <div
+        ref={wrapRef}
+        className={`marquee-title ${isScrolling ? 'is-scrolling' : ''} ${className}`}
+        title={text}
+      >
+        <div
+          className="marquee-track"
+          style={
+            isScrolling
+              ? ({
+                  '--marquee-shift': `-${overflowPx}px`,
+                  '--marquee-dur': `${durationSec.toFixed(2)}s`,
+                  '--marquee-gap': `${MARQUEE_GAP_PX}px`,
+                } as React.CSSProperties)
+              : undefined
+          }
+        >
+          <span ref={measureRef} className="marquee-copy">
+            {text}
+          </span>
+          {isScrolling && (
+            <span className="marquee-copy" aria-hidden="true">
+              {text}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
+);
 
 function formatShortDuration(sec?: number): string {
   if (!sec || !Number.isFinite(sec)) return '--:--';
@@ -351,20 +421,9 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
           </div>
         </div>
 
-        {/* === ACTION TOOLBAR (Left: Refresh + Back; Right: Upload + "..." menu with New Folder) === */}
+        {/* === ACTION TOOLBAR (Left: Back; Right: Upload + Refresh + "..." menu with New Folder) === */}
         <div className="library-toolbar">
           <div className="library-toolbar-left">
-            <button
-              type="button"
-              className="lib-icon-btn"
-              onClick={onRefresh}
-              disabled={loading}
-              title={t.refreshCloudBtn}
-              aria-label={t.refreshCloudBtn}
-            >
-              <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
-            </button>
-
             {currentPath !== '' && (
               <button
                 type="button"
@@ -390,7 +449,7 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".mid,.midi"
+              accept=".mid,.midi,.mp3,.m4a,.wav,.ogg,.aac"
               multiple
               style={{ display: 'none' }}
               onChange={(e) => {
@@ -400,6 +459,17 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                 e.target.value = '';
               }}
             />
+
+            <button
+              type="button"
+              className="lib-icon-btn"
+              onClick={onRefresh}
+              disabled={loading}
+              title={t.refreshCloudBtn}
+              aria-label={t.refreshCloudBtn}
+            >
+              <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
+            </button>
 
             {isCloudMode && (
               <div className="lib-more-wrap">
@@ -573,7 +643,12 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                           selected={isPlayingItem}
                         />
                         <div className="lib-song-main">
-                          <div className="lib-song-title">{item.title}</div>
+                          <div className="lib-song-title-row">
+                            <MarqueeTitle text={item.title} className="lib-song-title" />
+                            {item.hasOriginalAudio && (
+                              <span className="orig-audio-badge">{t.originalAudioBadge}</span>
+                            )}
+                          </div>
                           {item.trackCount !== undefined && (
                             <div className="lib-song-meta">
                               {`${t.tracksUnit(item.trackCount)} · ${item.bpm ?? '--'} BPM · ${formatShortDuration(item.duration)}`}
@@ -726,8 +801,17 @@ export const MidiLibraryModal: React.FC<MidiLibraryModalProps> = ({
                         </div>
 
                         <div className="carousel-card-body">
-                          <span className="carousel-kind-tag">{entry.subtitle}</span>
-                          <h4 className="carousel-card-title">{entry.title}</h4>
+                          <div className="carousel-tag-row">
+                            <span className="carousel-kind-tag">{entry.subtitle}</span>
+                            {entry.song?.hasOriginalAudio && (
+                              <span className="orig-audio-badge">{t.originalAudioBadge}</span>
+                            )}
+                          </div>
+                          {entry.kind === 'song' ? (
+                            <MarqueeTitle text={entry.title} className="carousel-card-title is-song-filename" />
+                          ) : (
+                            <h4 className="carousel-card-title">{entry.title}</h4>
+                          )}
                           {entry.meta && <p className="carousel-card-meta">{entry.meta}</p>}
                           {isCenter && (
                             <div className="carousel-cta">

@@ -1,5 +1,6 @@
 import * as Tone from 'tone';
 import {
+  AudioPlaybackMode,
   CharacterConfig,
   CharacterLiveState,
   DrumLane,
@@ -56,6 +57,12 @@ export class MidiAudioEngine {
   private masterVolume = 0.82;
   private soundbank: SoundbankStyle = 'auto-band';
 
+  // Optional paired original audio (.mp3/.m4a/.wav/.ogg) synced to MIDI animation clock
+  private backingAudioEl: HTMLAudioElement | null = null;
+  private backingAudioUrl: string | null = null;
+  private audioPlaybackMode: AudioPlaybackMode = 'original';
+  private lastBackingTime = 0;
+
   private schedulerTimer: number | null = null;
   private nextNoteIndex = 0;
   private readonly lookaheadSec = 0.16;
@@ -79,9 +86,90 @@ export class MidiAudioEngine {
   > = new Map();
 
   private onEndedCallback: (() => void) | null = null;
+  private onDurationChangeCallback: ((duration: number) => void) | null = null;
+  private backingPrimed = false;
 
   public setOnEnded(cb: (() => void) | null) {
     this.onEndedCallback = cb;
+  }
+
+  public setOnDurationChange(cb: ((duration: number) => void) | null) {
+    this.onDurationChangeCallback = cb;
+  }
+
+  private getOrCreateBackingAudio(): HTMLAudioElement {
+    if (!this.backingAudioEl) {
+      const el = new Audio();
+      el.preload = 'auto';
+      const pitchEl = el as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+      };
+      if ('preservesPitch' in pitchEl) pitchEl.preservesPitch = true;
+      if ('webkitPreservesPitch' in pitchEl) pitchEl.webkitPreservesPitch = true;
+      el.onloadedmetadata = () => {
+        if (
+          this.backingAudioUrl &&
+          this.song &&
+          Number.isFinite(el.duration) &&
+          el.duration > this.song.duration + 0.15
+        ) {
+          this.song.duration = el.duration;
+          this.cachedPausedSnapshot = null;
+          this.onDurationChangeCallback?.(el.duration);
+        }
+      };
+      el.onended = () => {
+        if (!this.loop && this.isUsingOriginalAudio() && this.isPlaying) {
+          this.isPlaying = false;
+          this.pausedTime = this.song?.duration ?? el.duration ?? 0;
+          this.onEndedCallback?.();
+        }
+      };
+      this.backingAudioEl = el;
+    }
+    return this.backingAudioEl;
+  }
+
+  /**
+   * Unlocks the persistent HTMLAudioElement inside a synchronous user click/tap
+   * gesture so delayed playback after async MIDI fetch + 3s theatrical curtain
+   * hold is never blocked by Chrome/Safari autoplay policies.
+   */
+  public primeBackingAudio(): void {
+    if (this.backingPrimed || this.isPlaying) return;
+    const el = this.getOrCreateBackingAudio();
+    if (!el.src) {
+      // Tiny silent WAV data URI to unlock the reusable element on Welcome Start
+      el.src =
+        'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+    }
+    const prevMuted = el.muted;
+    const prevVol = el.volume;
+    el.muted = true;
+    el.volume = 0;
+    const p = el.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        if (!this.isPlaying) {
+          el.pause();
+          try {
+            el.currentTime = this.pausedTime;
+          } catch {
+            // ignore before metadata
+          }
+        }
+        el.muted = prevMuted;
+        el.volume = Math.max(0, Math.min(1, prevVol));
+        this.backingPrimed = true;
+      }).catch(() => {
+        el.muted = prevMuted;
+        el.volume = Math.max(0, Math.min(1, prevVol));
+      });
+    } else {
+      el.muted = prevMuted;
+      el.volume = Math.max(0, Math.min(1, prevVol));
+    }
   }
 
   public async ensureAudioReady(): Promise<void> {
@@ -151,8 +239,115 @@ export class MidiAudioEngine {
     return Math.min(baseMax, 12);
   }
 
-  public loadSong(song: ParsedSong, tracks: TrackConfig[]) {
+  private isUsingOriginalAudio(): boolean {
+    return Boolean(
+      this.backingAudioUrl &&
+        this.backingAudioEl &&
+        this.audioPlaybackMode === 'original'
+    );
+  }
+
+  private resetBackingAudio() {
+    if (this.backingAudioEl) {
+      try {
+        this.backingAudioEl.pause();
+      } catch {
+        // ignore
+      }
+    }
+    this.backingAudioUrl = null;
+    this.lastBackingTime = 0;
+  }
+
+  private disposeBackingAudio() {
+    if (this.backingAudioEl) {
+      try {
+        this.backingAudioEl.pause();
+        this.backingAudioEl.onended = null;
+        this.backingAudioEl.onloadedmetadata = null;
+        this.backingAudioEl.removeAttribute('src');
+        this.backingAudioEl.load();
+      } catch {
+        // ignore
+      }
+      this.backingAudioEl = null;
+    }
+    this.backingAudioUrl = null;
+    this.backingPrimed = false;
+    this.lastBackingTime = 0;
+  }
+
+  public hasOriginalAudio(): boolean {
+    return Boolean(this.backingAudioUrl);
+  }
+
+  public getAudioPlaybackMode(): AudioPlaybackMode {
+    return this.hasOriginalAudio() ? this.audioPlaybackMode : 'midi';
+  }
+
+  public setAudioPlaybackMode(mode: AudioPlaybackMode) {
+    const resolved: AudioPlaybackMode = this.hasOriginalAudio() ? mode : 'midi';
+    if (resolved === this.audioPlaybackMode) return;
+
+    const nowTime = this.getCurrentTime();
+    const wasPlaying = this.isPlaying;
+
+    if (wasPlaying) {
+      if (this.isUsingOriginalAudio() && this.backingAudioEl) {
+        this.backingAudioEl.pause();
+      } else {
+        if (this.schedulerTimer !== null) {
+          window.clearInterval(this.schedulerTimer);
+          this.schedulerTimer = null;
+        }
+        this.recentNoteTriggers.clear();
+        this.releaseAllVoices();
+      }
+    }
+
+    this.audioPlaybackMode = resolved;
+    this.pausedTime = nowTime;
+    this.cachedPausedSnapshot = null;
+
+    if (wasPlaying && this.song) {
+      if (this.isUsingOriginalAudio() && this.backingAudioEl) {
+        try {
+          this.backingAudioEl.currentTime = nowTime;
+        } catch {
+          // ignore if metadata not yet ready
+        }
+        this.lastBackingTime = nowTime;
+        this.backingAudioEl.loop = this.loop;
+        this.backingAudioEl.playbackRate = this.playbackRate;
+        this.backingAudioEl.volume = Math.max(0, Math.min(1, this.masterVolume));
+        void this.backingAudioEl.play().catch(() => {
+          // ignore autoplay error
+        });
+      } else {
+        void this.ensureAudioReady().then(() => {
+          if (!this.isPlaying || this.isUsingOriginalAudio()) return;
+          this.startAudioTime = this.getAudioContextTime() - nowTime / this.playbackRate;
+          this.nextNoteIndex = this.findFirstNoteIndexAtOrAfter(nowTime);
+          this.scheduleBatch();
+          if (this.schedulerTimer !== null) {
+            window.clearInterval(this.schedulerTimer);
+          }
+          this.schedulerTimer = window.setInterval(
+            () => this.scheduleBatch(),
+            this.scheduleIntervalMs
+          );
+        });
+      }
+    }
+  }
+
+  public loadSong(
+    song: ParsedSong,
+    tracks: TrackConfig[],
+    backingAudioUrl?: string | null
+  ) {
     this.pause();
+    this.resetBackingAudio();
     this.song = song;
     this.pausedTime = 0;
     this.nextNoteIndex = 0;
@@ -160,6 +355,19 @@ export class MidiAudioEngine {
     this.recentNoteTriggers.clear();
     this.cachedPausedSnapshot = null;
     this.setTracks(tracks);
+
+    if (backingAudioUrl) {
+      const el = this.getOrCreateBackingAudio();
+      el.src = backingAudioUrl;
+      el.loop = this.loop;
+      el.playbackRate = this.playbackRate;
+      el.volume = Math.max(0, Math.min(1, this.masterVolume));
+      el.load();
+      this.backingAudioUrl = backingAudioUrl;
+      this.audioPlaybackMode = 'original';
+    } else {
+      this.audioPlaybackMode = 'midi';
+    }
   }
 
   public setTracks(tracks: TrackConfig[]) {
@@ -182,10 +390,16 @@ export class MidiAudioEngine {
     if (this.masterGain) {
       this.masterGain.gain.rampTo(this.masterVolume, 0.04);
     }
+    if (this.backingAudioEl) {
+      this.backingAudioEl.volume = Math.max(0, Math.min(1, this.masterVolume));
+    }
   }
 
   public setLoop(loop: boolean) {
     this.loop = loop;
+    if (this.backingAudioEl) {
+      this.backingAudioEl.loop = loop;
+    }
   }
 
   public setSoundbank(style: SoundbankStyle) {
@@ -206,7 +420,10 @@ export class MidiAudioEngine {
     if (clamped === this.playbackRate) return;
     const nowTime = this.getCurrentTime();
     this.playbackRate = clamped;
-    if (this.isPlaying) {
+    if (this.backingAudioEl) {
+      this.backingAudioEl.playbackRate = clamped;
+    }
+    if (this.isPlaying && !this.isUsingOriginalAudio()) {
       this.startAudioTime = this.getAudioContextTime() - nowTime / this.playbackRate;
     }
   }
@@ -228,6 +445,17 @@ export class MidiAudioEngine {
     if (!this.isPlaying) {
       return Math.max(0, Math.min(this.song.duration, this.pausedTime));
     }
+    if (this.isUsingOriginalAudio() && this.backingAudioEl) {
+      const t = this.backingAudioEl.currentTime;
+      if (Number.isFinite(t)) {
+        if (t < this.lastBackingTime - 1.0) {
+          this.charTriggerMemory.clear();
+        }
+        this.lastBackingTime = t;
+        return Math.max(0, Math.min(this.song.duration, t));
+      }
+      return Math.max(0, Math.min(this.song.duration, this.pausedTime));
+    }
     const elapsed = (this.getAudioContextTime() - this.startAudioTime) * this.playbackRate;
     if (elapsed >= this.song.duration) {
       if (this.loop) {
@@ -244,13 +472,39 @@ export class MidiAudioEngine {
 
   public async play(): Promise<void> {
     if (!this.song) return;
-    await this.ensureAudioReady();
     if (this.isPlaying) return;
 
     if (this.pausedTime >= this.song.duration - 0.05) {
       this.pausedTime = 0;
       this.charTriggerMemory.clear();
     }
+
+    if (this.isUsingOriginalAudio() && this.backingAudioEl) {
+      const el = this.backingAudioEl;
+      el.muted = false;
+      el.loop = this.loop;
+      el.playbackRate = this.playbackRate;
+      el.volume = Math.max(0, Math.min(1, this.masterVolume));
+      try {
+        if (Math.abs(el.currentTime - this.pausedTime) > 0.08) {
+          el.currentTime = this.pausedTime;
+        }
+      } catch {
+        // ignore if metadata not yet ready
+      }
+      this.lastBackingTime = this.pausedTime;
+      this.isPlaying = true;
+      try {
+        await el.play();
+        this.backingPrimed = true;
+      } catch {
+        this.isPlaying = false;
+      }
+      return;
+    }
+
+    await this.ensureAudioReady();
+    if (this.isPlaying) return;
 
     this.startAudioTime = this.getAudioContextTime() - this.pausedTime / this.playbackRate;
     this.nextNoteIndex = this.findFirstNoteIndexAtOrAfter(this.pausedTime);
@@ -268,6 +522,13 @@ export class MidiAudioEngine {
       this.pausedTime = this.getCurrentTime();
     }
     this.isPlaying = false;
+    if (this.backingAudioEl) {
+      try {
+        this.backingAudioEl.pause();
+      } catch {
+        // ignore
+      }
+    }
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
@@ -279,7 +540,15 @@ export class MidiAudioEngine {
   public stop(): void {
     this.pause();
     this.pausedTime = 0;
+    this.lastBackingTime = 0;
     this.nextNoteIndex = 0;
+    if (this.backingAudioEl) {
+      try {
+        this.backingAudioEl.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
     this.charTriggerMemory.clear();
     this.recentNoteTriggers.clear();
   }
@@ -289,10 +558,18 @@ export class MidiAudioEngine {
     const target = Math.max(0, Math.min(this.song.duration, seconds));
     this.releaseAllVoices();
     this.pausedTime = target;
+    this.lastBackingTime = target;
     this.nextNoteIndex = this.findFirstNoteIndexAtOrAfter(target);
     this.charTriggerMemory.clear();
     this.recentNoteTriggers.clear();
-    if (this.isPlaying) {
+    if (this.backingAudioEl) {
+      try {
+        this.backingAudioEl.currentTime = target;
+      } catch {
+        // ignore
+      }
+    }
+    if (this.isPlaying && !this.isUsingOriginalAudio()) {
       this.startAudioTime = this.getAudioContextTime() - target / this.playbackRate;
       this.scheduleBatch();
     }
@@ -300,6 +577,7 @@ export class MidiAudioEngine {
 
   public dispose(): void {
     this.pause();
+    this.disposeBackingAudio();
     this.disposeRigs();
     this.ensembleBusGain?.dispose();
     this.masterHighpass?.dispose();

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   AccessoryType,
+  AudioPlaybackMode,
   CharacterConfig,
   CoatPalette,
   EyeStyle,
@@ -43,6 +44,8 @@ interface ConfigPanelProps {
   selectedCharacterId: string | null;
   accentMode: ThemeAccentMode;
   soundbank: SoundbankStyle;
+  hasOriginalAudio: boolean;
+  audioPlaybackMode: AudioPlaybackMode;
   autoFitRange: boolean;
   playbackRate: number;
   loop: boolean;
@@ -55,6 +58,7 @@ interface ConfigPanelProps {
   onResetCharacters: () => void;
   onChangeAccentMode: (mode: ThemeAccentMode) => void;
   onChangeSoundbank: (style: SoundbankStyle) => void;
+  onChangeAudioPlaybackMode: (mode: AudioPlaybackMode) => void;
   onToggleAutoFitRange: () => void;
   onChangePlaybackRate: (rate: number) => void;
   onToggleLoop: () => void;
@@ -120,6 +124,8 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = React.memo(({
   selectedCharacterId,
   accentMode,
   soundbank,
+  hasOriginalAudio,
+  audioPlaybackMode,
   autoFitRange,
   playbackRate,
   loop,
@@ -132,6 +138,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = React.memo(({
   onResetCharacters,
   onChangeAccentMode,
   onChangeSoundbank,
+  onChangeAudioPlaybackMode,
   onToggleAutoFitRange,
   onChangePlaybackRate,
   onToggleLoop,
@@ -521,6 +528,41 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = React.memo(({
       {/* === TAB 2: TRACK MIXER & GLOBAL SOUNDBANK === */}
       {tab === 'tracks' && (
         <div key="tab-tracks" className="config-body track-list tab-panel-anim">
+          {/* Original Audio vs MIDI Synth Selector (visible when paired MP3 exists) */}
+          {hasOriginalAudio && (
+            <div className="field-block audio-source-block">
+              <div className="field-label-row">
+                <label className="field-label">{t.audioModeLabel}</label>
+                <span className="soundbank-hint">
+                  {audioPlaybackMode === 'original'
+                    ? t.audioModeOriginalShort
+                    : t.audioModeMidiShort}
+                </span>
+              </div>
+              <div className="segmented-pair">
+                <button
+                  type="button"
+                  className={`seg-btn ${audioPlaybackMode === 'original' ? 'active' : ''}`}
+                  onClick={() => onChangeAudioPlaybackMode('original')}
+                >
+                  {t.audioModeOriginal}
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${audioPlaybackMode === 'midi' ? 'active' : ''}`}
+                  onClick={() => onChangeAudioPlaybackMode('midi')}
+                >
+                  {t.audioModeMidi}
+                </button>
+              </div>
+              <div className="audio-source-note">
+                {audioPlaybackMode === 'original'
+                  ? t.audioModeOriginalHint
+                  : t.audioModeMidiHint}
+              </div>
+            </div>
+          )}
+
           {/* Global Soundbank Card Selector */}
           <div className="field-block">
             <div className="field-label-row">

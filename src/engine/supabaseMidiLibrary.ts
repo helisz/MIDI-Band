@@ -25,13 +25,53 @@ interface DbMidiFileRow {
   created_at: string;
 }
 
+const AUDIO_EXT_RE = /\.(mp3|m4a|wav|ogg|aac)$/i;
+const MIDI_EXT_RE = /\.mid(i)?$/i;
+
 function getSafeStorageFileName(fileName: string): string {
   const cleaned = fileName
     .replace(/[^a-zA-Z0-9._-]/g, '_')
     .replace(/_+/g, '_')
     .replace(/^_+|_+$/g, '');
   if (!cleaned) return 'track.mid';
-  return /\.mid(i)?$/i.test(cleaned) ? cleaned : `${cleaned}.mid`;
+  return MIDI_EXT_RE.test(cleaned) ? cleaned : `${cleaned}.mid`;
+}
+
+function getSafeAudioFileName(fileName: string): string {
+  const cleaned = fileName
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!cleaned) return 'track.mp3';
+  return AUDIO_EXT_RE.test(cleaned) ? cleaned : `${cleaned}.mp3`;
+}
+
+export function isSupportedAudioFileName(fileName: string): boolean {
+  return AUDIO_EXT_RE.test(fileName);
+}
+
+/**
+ * Normalizes a file basename so "173556_ab12c_My_Song.mid" and "My_Song.mp3"
+ * match cleanly in the same folder.
+ */
+export function normalizeTrackStem(fileName: string): string {
+  const base = fileName.includes('/') ? fileName.slice(fileName.lastIndexOf('/') + 1) : fileName;
+  const withoutExt = base.replace(/\.(mid|midi|mp3|m4a|wav|ogg|aac)$/i, '');
+  const withoutUploadPrefix = withoutExt.replace(/^\d{10,14}_[a-z0-9]{4,8}_/i, '');
+  return withoutUploadPrefix
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ')
+    .trim();
+}
+
+function getAudioMimeType(fileName: string, fallbackType?: string): string {
+  if (fallbackType && fallbackType.startsWith('audio/')) return fallbackType;
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.m4a') || lower.endsWith('.aac')) return 'audio/mp4';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  return 'audio/mpeg';
 }
 
 function getSafeFolderSegment(name: string): string {
@@ -96,27 +136,30 @@ function mapRowToLibrarySong(row: DbMidiFileRow): LibrarySongItem {
   };
 }
 
+interface StorageFileEntry {
+  fullPath: string;
+  fileName: string;
+  folderPath: string;
+  size: number;
+  updatedAt: string;
+}
+
 interface StorageScanResult {
   folderPaths: string[];
-  files: Array<{
-    fullPath: string;
-    fileName: string;
-    folderPath: string;
-    size: number;
-    updatedAt: string;
-  }>;
+  files: StorageFileEntry[];
+  audioFiles: StorageFileEntry[];
 }
 
 /**
  * Recursively scans the entire Supabase Storage bucket so multi-level folders
- * (e.g. Classic -> Vivaldi -> *.mid) mirror the exact Storage hierarchy 1:1.
+ * (e.g. Classic -> Vivaldi -> *.mid + optional companion *.mp3) mirror Storage 1:1.
  */
 async function scanStorageRecursive(
   prefix: string,
   depth = 0
 ): Promise<StorageScanResult> {
   if (!supabase || depth > 8) {
-    return { folderPaths: [], files: [] };
+    return { folderPaths: [], files: [], audioFiles: [] };
   }
 
   const { data, error } = await supabase.storage
@@ -124,11 +167,12 @@ async function scanStorageRecursive(
     .list(prefix, { limit: 200, sortBy: { column: 'name', order: 'asc' } });
 
   if (error || !data) {
-    return { folderPaths: [], files: [] };
+    return { folderPaths: [], files: [], audioFiles: [] };
   }
 
   const folderPaths: string[] = [];
-  const files: StorageScanResult['files'] = [];
+  const files: StorageFileEntry[] = [];
+  const audioFiles: StorageFileEntry[] = [];
 
   for (const entry of data) {
     if (!entry.name || entry.name === '.emptyFolderPlaceholder') continue;
@@ -140,9 +184,19 @@ async function scanStorageRecursive(
       const sub = await scanStorageRecursive(fullPath, depth + 1);
       folderPaths.push(...sub.folderPaths);
       files.push(...sub.files);
-    } else if (/\.mid(i)?$/i.test(entry.name)) {
+      audioFiles.push(...sub.audioFiles);
+    } else if (MIDI_EXT_RE.test(entry.name)) {
       const meta = entry.metadata as { size?: number } | null | undefined;
       files.push({
+        fullPath,
+        fileName: entry.name,
+        folderPath: prefix,
+        size: Number(meta?.size || 0),
+        updatedAt: entry.updated_at || entry.created_at || new Date().toISOString(),
+      });
+    } else if (AUDIO_EXT_RE.test(entry.name)) {
+      const meta = entry.metadata as { size?: number } | null | undefined;
+      audioFiles.push({
         fullPath,
         fileName: entry.name,
         folderPath: prefix,
@@ -152,7 +206,7 @@ async function scanStorageRecursive(
     }
   }
 
-  return { folderPaths, files };
+  return { folderPaths, files, audioFiles };
 }
 
 function ensureFolderPath(
@@ -220,10 +274,27 @@ export async function fetchSupabaseLibrary(): Promise<{
   const folders: MidiFolderItem[] = [];
   const folderByPath = new Map<string, MidiFolderItem>();
 
-  // 1. Register folders stored in DB (if any, supports nested paths stored in name like "Classic/Jazz")
+  // 1. Register all real folders found recursively in Supabase Storage first
+  const realFolderSet = new Set<string>();
+  for (const fp of scan.folderPaths) {
+    realFolderSet.add(fp);
+    ensureFolderPath(fp, folderByPath, folders, nowIso);
+  }
+  for (const se of scan.files) {
+    if (se.folderPath) {
+      realFolderSet.add(se.folderPath);
+      ensureFolderPath(se.folderPath, folderByPath, folders, se.updatedAt);
+    }
+  }
+
+  // 2. Attach DB folder metadata ONLY for folders that still exist in Storage (ignore orphaned DB rows)
   for (const f of folderRows) {
     const cleanPath = f.name.replace(/^\/+|\/+$/g, '');
     if (!cleanPath) continue;
+    const existsInStorage =
+      folderByPath.has(cleanPath) ||
+      Array.from(realFolderSet).some((p) => p === cleanPath || p.startsWith(`${cleanPath}/`));
+    if (!existsInStorage) continue;
     ensureFolderPath(cleanPath, folderByPath, folders, f.created_at);
     const entry = folderByPath.get(cleanPath);
     if (entry) {
@@ -233,19 +304,18 @@ export async function fetchSupabaseLibrary(): Promise<{
     }
   }
 
-  // 2. Register all real folders found recursively in Supabase Storage
-  for (const fp of scan.folderPaths) {
-    ensureFolderPath(fp, folderByPath, folders, nowIso);
-  }
-
-  // 3. Merge DB-tracked MIDI files
-  const songs: LibrarySongItem[] = fileRows.map(mapRowToLibrarySong);
-  const seenPaths = new Set(
-    songs.map((s) => s.storagePath).filter(Boolean) as string[]
-  );
-  for (const s of songs) {
-    if (s.folderPath) {
-      ensureFolderPath(s.folderPath, folderByPath, folders, nowIso);
+  // 3. Merge DB-tracked MIDI files ONLY if their blob still exists in Supabase Storage (prevents ghost entries)
+  const existingStoragePaths = new Set(scan.files.map((f) => f.fullPath));
+  const songs: LibrarySongItem[] = [];
+  const seenPaths = new Set<string>();
+  for (const row of fileRows) {
+    if (!existingStoragePaths.has(row.storage_path)) continue;
+    if (seenPaths.has(row.storage_path)) continue;
+    seenPaths.add(row.storage_path);
+    const mapped = mapRowToLibrarySong(row);
+    songs.push(mapped);
+    if (mapped.folderPath) {
+      ensureFolderPath(mapped.folderPath, folderByPath, folders, nowIso);
     }
   }
 
@@ -276,6 +346,39 @@ export async function fetchSupabaseLibrary(): Promise<{
       storagePath: se.fullPath,
       status: 'idle',
     });
+  }
+
+  // 4b. Pair companion original audio files (.mp3/.m4a/.wav/.ogg) in the same folder by stem
+  const audioByFolderAndStem = new Map<string, StorageFileEntry>();
+  for (const ae of scan.audioFiles) {
+    const key = `${ae.folderPath.toLowerCase()}::${normalizeTrackStem(ae.fileName)}`;
+    if (!audioByFolderAndStem.has(key)) {
+      audioByFolderAndStem.set(key, ae);
+    }
+  }
+
+  for (const song of songs) {
+    const folderKey = (song.folderPath || '').toLowerCase();
+    const candidates = [
+      `${folderKey}::${normalizeTrackStem(song.fileName)}`,
+      song.storagePath ? `${folderKey}::${normalizeTrackStem(song.storagePath)}` : '',
+    ].filter(Boolean);
+
+    let matchedAudio: StorageFileEntry | undefined;
+    for (const k of candidates) {
+      matchedAudio = audioByFolderAndStem.get(k);
+      if (matchedAudio) break;
+    }
+
+    if (matchedAudio) {
+      const { data } = supabase.storage
+        .from(MIDI_STORAGE_BUCKET)
+        .getPublicUrl(matchedAudio.fullPath);
+      song.audioUrl = data.publicUrl;
+      song.audioFileName = matchedAudio.fileName;
+      song.audioStoragePath = matchedAudio.fullPath;
+      song.hasOriginalAudio = true;
+    }
   }
 
   // 5. Sort folders alphabetically within the same level and compute recursive song counts
@@ -443,13 +546,46 @@ export async function uploadMidiToSupabase(
   return { item, parsed };
 }
 
+export async function uploadAudioCompanionToSupabase(
+  file: File,
+  folderPath = ''
+): Promise<{ publicUrl: string; storagePath: string; fileName: string }> {
+  if (!supabase) throw new Error('Supabase 未配置');
+  const safeName = getSafeAudioFileName(file.name);
+  const storagePath = folderPath ? `${folderPath}/${safeName}` : safeName;
+
+  const { error: uploadErr } = await supabase.storage
+    .from(MIDI_STORAGE_BUCKET)
+    .upload(storagePath, file, {
+      contentType: getAudioMimeType(file.name, file.type),
+      upsert: true,
+    });
+
+  if (uploadErr) {
+    throw new Error(`上传原声音频失败：${uploadErr.message}`);
+  }
+
+  const { data } = supabase.storage
+    .from(MIDI_STORAGE_BUCKET)
+    .getPublicUrl(storagePath);
+
+  return {
+    publicUrl: data.publicUrl,
+    storagePath,
+    fileName: safeName,
+  };
+}
+
 export async function deleteSupabaseMidiFile(item: LibrarySongItem): Promise<void> {
   if (!supabase) throw new Error('Supabase 未配置');
 
-  if (item.storagePath) {
+  const pathsToDelete = [item.storagePath, item.audioStoragePath].filter(
+    (p): p is string => Boolean(p)
+  );
+  if (pathsToDelete.length > 0) {
     const { error: rmErr } = await supabase.storage
       .from(MIDI_STORAGE_BUCKET)
-      .remove([item.storagePath]);
+      .remove(pathsToDelete);
     if (rmErr) {
       throw new Error(`删除云端文件失败：${rmErr.message}`);
     }

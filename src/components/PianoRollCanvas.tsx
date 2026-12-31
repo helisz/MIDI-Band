@@ -17,18 +17,7 @@ import {
 } from '../types/music';
 import { ACCENT_THEMES, COAT_STYLES } from '../config/defaults';
 import { midiToPitchClass } from '../engine/midiParser';
-
-interface GeometricSpark {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  shape: 0 | 1; // 0 = square, 1 = diamond/circle (fast, zero save/restore)
-  color: string;
-  life: number;
-  maxLife: number;
-}
+import { PlayheadVfxEngine } from '../engine/playheadVfx';
 
 export interface PianoRollHandle {
   drawFrame: (snapshot: PlaybackSnapshot, dt: number) => void;
@@ -65,7 +54,6 @@ const DRUM_AREA_HEIGHT_FULL = 86;
 const DRUM_AREA_HEIGHT_DENSE = 60;
 const MIN_DENSE_ROW_HEIGHT = 3.5;
 const MIN_LANE_HEIGHT = 34;
-const MAX_SPARKS = 56;
 
 function findFirstIndexByTime<T extends { time: number }>(arr: T[], targetTime: number): number {
   let lo = 0;
@@ -219,7 +207,10 @@ export const PianoRollCanvas = React.memo(
       const batchFutureRef = useRef<number[]>([]);
       const batchActiveRef = useRef<Array<{ x: number; y: number; w: number; h: number; color: string }>>([]);
 
-      const sparksRef = useRef<GeometricSpark[]>([]);
+      const vfxRef = useRef<PlayheadVfxEngine | null>(null);
+      if (!vfxRef.current) {
+        vfxRef.current = new PlayheadVfxEngine();
+      }
       const triggeredIdsRef = useRef<Set<number>>(new Set());
       const lastTimeRef = useRef<number>(-1);
       const dirtyRef = useRef<boolean>(true);
@@ -269,7 +260,7 @@ export const PianoRollCanvas = React.memo(
         }
         barLinesRef.current = lines;
         triggeredIdsRef.current.clear();
-        sparksRef.current = [];
+        vfxRef.current?.clear();
         scrollYRef.current = 0;
         needsAutoScrollRef.current = true;
       }, [song]);
@@ -322,7 +313,7 @@ export const PianoRollCanvas = React.memo(
 
       useImperativeHandle(ref, () => ({
         clearParticles: () => {
-          sparksRef.current = [];
+          vfxRef.current?.clear();
           triggeredIdsRef.current.clear();
           dirtyRef.current = true;
         },
@@ -330,7 +321,9 @@ export const PianoRollCanvas = React.memo(
           const canvas = canvasRef.current;
           if (!canvas) return;
 
-          // Zero-cost paused idle: skip full Canvas redraw when paused & nothing changed
+          const vfx = vfxRef.current!;
+
+          // Zero-cost paused idle: skip full Canvas redraw when paused & all VFX finished decaying
           const timeDelta = Math.abs(snapshot.currentTime - lastTimeRef.current);
           const scrollHighlightActive =
             dragAxisRef.current === 'vertical' ||
@@ -339,7 +332,7 @@ export const PianoRollCanvas = React.memo(
             !snapshot.isPlaying &&
             !dirtyRef.current &&
             timeDelta < 0.0005 &&
-            sparksRef.current.length === 0 &&
+            !vfx.hasActiveEffects() &&
             !scrollHighlightActive
           ) {
             return;
@@ -368,9 +361,11 @@ export const PianoRollCanvas = React.memo(
           // Keep triggeredIds bounded across long 20-minute songs
           if (timeDelta > 0.35 || triggeredIdsRef.current.size > 400) {
             triggeredIdsRef.current.clear();
-            if (timeDelta > 0.35) sparksRef.current = [];
+            if (timeDelta > 0.35) vfx.clear();
           }
           lastTimeRef.current = snapshot.currentTime;
+          vfx.beginFrame();
+          const drumShakeY = vfx.getDrumShakeOffsetY(dt);
 
           // Background
           ctx.fillStyle = '#F7F3EA';
@@ -509,6 +504,9 @@ export const PianoRollCanvas = React.memo(
 
             drawVerticalBarGrid();
 
+            // L1 Anchor Layer: Row/Lane linear-gradient flashes behind notes
+            vfx.drawRowFlashes(ctx, rollX, rollW, playheadX, scrollY, dt);
+
             const { byTrack, maxDurByTrack } = songIndexRef.current;
             const mutedBuf = batchMutedRef.current;
             const pastBuf = batchPastRef.current;
@@ -575,7 +573,7 @@ export const PianoRollCanvas = React.memo(
                 let nh: number;
                 if (n.isDrum && n.drumLane) {
                   const dIdx = DRUM_LANE_INDEX[n.drumLane];
-                  ny = laneY + padY + dIdx * drumSubH + (drumSubH - drumNoteH) * 0.5;
+                  ny = laneY + padY + dIdx * drumSubH + (drumSubH - drumNoteH) * 0.5 + drumShakeY;
                   nh = drumNoteH;
                 } else {
                   const norm = Math.max(0, Math.min(1, (n.midi - minM) / spanM));
@@ -603,23 +601,17 @@ export const PianoRollCanvas = React.memo(
                   activeBuf.push({ x: x1, y: ny, w, h: nh, color: laneColor });
                   if (snapshot.isPlaying && !triggeredIdsRef.current.has(n.id)) {
                     triggeredIdsRef.current.add(n.id);
-                    if (sparksRef.current.length < MAX_SPARKS && !isZoomedOut) {
-                      for (let s = 0; s < 2; s++) {
-                        const angle = (Math.random() - 0.5) * Math.PI * 1.2;
-                        const speed = 34 + Math.random() * 78;
-                        sparksRef.current.push({
-                          x: playheadX,
-                          y: ny + nh * 0.5 + scrollY,
-                          vx: Math.cos(angle) * speed * (s === 0 ? -1 : 1),
-                          vy: Math.sin(angle) * speed - 12,
-                          size: 3 + Math.random() * 2.5,
-                          shape: s === 0 ? 0 : 1,
-                          color: laneColor,
-                          life: 0,
-                          maxLife: 0.24 + Math.random() * 0.18,
-                        });
-                      }
-                    }
+                    vfx.queueHit({
+                      trackKey: char.id,
+                      x: playheadX,
+                      y: ny + nh * 0.5 + scrollY,
+                      rowY: laneY + scrollY,
+                      rowH: laneH,
+                      velocity: n.velocity,
+                      color: laneColor,
+                      isDrum: n.isDrum,
+                      drumLane: n.drumLane,
+                    });
                   }
                 } else if (visualEnd < snapshot.currentTime) {
                   pastBuf.push(x1, ny, w, nh);
@@ -628,6 +620,9 @@ export const PianoRollCanvas = React.memo(
                 }
               }
             }
+
+            // Commit throttled hits (prioritizes strongest velocity notes in dense chords)
+            vfx.commitQueuedHits(false);
 
             // Flush all notes in just 3 batched fillStyle passes + active highlights!
             flushBatchRects(mutedBuf, 'rgba(23, 23, 23, 0.1)');
@@ -638,35 +633,16 @@ export const PianoRollCanvas = React.memo(
               const a = activeBuf[i];
               ctx.fillStyle = a.color;
               ctx.fillRect(a.x, a.y, a.w, a.h);
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
-              ctx.fillRect(a.x, a.y, Math.min(a.w, 2.5), a.h);
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+              ctx.fillRect(a.x, a.y, Math.min(a.w, 3), a.h);
+            }
+
+            // L2 (sustained long-note intersection glow) + L2/L3/L4 (core flash, shockwave, vector sparks)
+            if (activeBuf.length > 0) {
+              vfx.drawSustainedIntersections(ctx, playheadX, activeBuf);
             }
             activeBuf.length = 0;
-
-            // Fast lightweight geometric sparks (zero ctx.save/restore per particle)
-            const sparks = sparksRef.current;
-            let writeIdx = 0;
-            for (let i = 0; i < sparks.length; i++) {
-              const p = sparks[i];
-              p.life += dt;
-              if (p.life >= p.maxLife) continue;
-              p.x += p.vx * dt;
-              p.y += p.vy * dt;
-              p.vy += 110 * dt;
-              const drawY = p.y - scrollY;
-              ctx.globalAlpha = Math.max(0, 1 - p.life / p.maxLife);
-              ctx.fillStyle = p.color;
-              if (p.shape === 0) {
-                ctx.fillRect(p.x - p.size * 0.5, drawY - p.size * 0.5, p.size, p.size);
-              } else {
-                ctx.beginPath();
-                ctx.arc(p.x, drawY, p.size * 0.48, 0, Math.PI * 2);
-                ctx.fill();
-              }
-              sparks[writeIdx++] = p;
-            }
-            sparks.length = writeIdx;
-            ctx.globalAlpha = 1;
+            vfx.drawBurstsAndSparks(ctx, scrollY, dt);
 
             ctx.restore(); // end rollX body clip
 
@@ -900,6 +876,9 @@ export const PianoRollCanvas = React.memo(
 
             drawVerticalBarGrid();
 
+            // L1 Anchor Layer: Row/drum-lane linear-gradient flashes behind notes
+            vfx.drawRowFlashes(ctx, rollX, rollW, playheadX, scrollY, dt);
+
             if (currentSong && currentSong.notes.length > 0) {
               const notes = currentSong.notes;
               const lo = findFirstIndexByTime(notes, timeLeft - songIndexRef.current.globalMaxDur - 0.15);
@@ -934,13 +913,19 @@ export const PianoRollCanvas = React.memo(
 
                 let y: number;
                 let h: number;
+                let flashRowY: number;
+                let flashRowH: number;
                 if (n.isDrum && n.drumLane) {
                   const laneIdx = DRUM_LANE_INDEX[n.drumLane];
-                  y = drumTop + laneIdx * drumLaneH + (drumLaneH - drumBlockH) / 2;
+                  y = drumTop + laneIdx * drumLaneH + (drumLaneH - drumBlockH) / 2 + drumShakeY;
                   h = drumBlockH;
+                  flashRowY = drumTop + laneIdx * drumLaneH + scrollY;
+                  flashRowH = drumLaneH;
                 } else {
                   y = pitchToY(n.midi) - noteBarH / 2;
                   h = noteBarH;
+                  flashRowY = y - 1 + scrollY;
+                  flashRowH = Math.max(6, rowHeight + 2);
                 }
 
                 if (y + h < TOP_HEADER_HEIGHT || y > height) continue;
@@ -966,23 +951,17 @@ export const PianoRollCanvas = React.memo(
                   activeBuf.push({ x: x1, y, w, h, color: activeColor });
                   if (snapshot.isPlaying && !triggeredIdsRef.current.has(n.id)) {
                     triggeredIdsRef.current.add(n.id);
-                    if (sparksRef.current.length < MAX_SPARKS && !isZoomedOut) {
-                      for (let s = 0; s < 2; s++) {
-                        const angle = (Math.random() - 0.5) * Math.PI * 1.2;
-                        const speed = 35 + Math.random() * 85;
-                        sparksRef.current.push({
-                          x: playheadX,
-                          y: y + h * 0.5 + scrollY,
-                          vx: Math.cos(angle) * speed * (s === 0 ? -1 : 1),
-                          vy: Math.sin(angle) * speed - 14,
-                          size: 3 + Math.random() * 2.5,
-                          shape: s === 0 ? 0 : 1,
-                          color: activeColor,
-                          life: 0,
-                          maxLife: 0.24 + Math.random() * 0.18,
-                        });
-                      }
-                    }
+                    vfx.queueHit({
+                      trackKey: n.trackId,
+                      x: playheadX,
+                      y: y + h * 0.5 + scrollY,
+                      rowY: flashRowY,
+                      rowH: flashRowH,
+                      velocity: n.velocity,
+                      color: activeColor,
+                      isDrum: n.isDrum,
+                      drumLane: n.drumLane,
+                    });
                   }
                 } else if (visualEnd < snapshot.currentTime) {
                   pastBuf.push(x1, y, w, h);
@@ -990,6 +969,8 @@ export const PianoRollCanvas = React.memo(
                   futureBuf.push(x1, y, w, h);
                 }
               }
+
+              vfx.commitQueuedHits(false);
 
               flushBatchRects(mutedBuf, 'rgba(23, 23, 23, 0.1)');
               flushBatchRects(pastBuf, 'rgba(23, 23, 23, 0.24)');
@@ -999,36 +980,18 @@ export const PianoRollCanvas = React.memo(
                 const a = activeBuf[i];
                 ctx.fillStyle = a.color;
                 ctx.fillRect(a.x, a.y, a.w, a.h);
-                ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-                ctx.fillRect(a.x, a.y, Math.min(a.w, 2.5), a.h);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+                ctx.fillRect(a.x, a.y, Math.min(a.w, 3), a.h);
+              }
+
+              if (activeBuf.length > 0) {
+                vfx.drawSustainedIntersections(ctx, playheadX, activeBuf);
               }
               activeBuf.length = 0;
             }
 
-            // Fast lightweight geometric sparks
-            const sparks = sparksRef.current;
-            let writeIdx = 0;
-            for (let i = 0; i < sparks.length; i++) {
-              const p = sparks[i];
-              p.life += dt;
-              if (p.life >= p.maxLife) continue;
-              p.x += p.vx * dt;
-              p.y += p.vy * dt;
-              p.vy += 110 * dt;
-              const drawY = p.y - scrollY;
-              ctx.globalAlpha = Math.max(0, 1 - p.life / p.maxLife);
-              ctx.fillStyle = p.color;
-              if (p.shape === 0) {
-                ctx.fillRect(p.x - p.size * 0.5, drawY - p.size * 0.5, p.size, p.size);
-              } else {
-                ctx.beginPath();
-                ctx.arc(p.x, drawY, p.size * 0.48, 0, Math.PI * 2);
-                ctx.fill();
-              }
-              sparks[writeIdx++] = p;
-            }
-            sparks.length = writeIdx;
-            ctx.globalAlpha = 1;
+            // L2/L3/L4: Core flash sprite, expanding shockwave, directional vector streak sparks
+            vfx.drawBurstsAndSparks(ctx, scrollY, dt);
 
             ctx.restore(); // end rollX body clip
 
